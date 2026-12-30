@@ -1,0 +1,212 @@
+{
+  "name": "phplsp-client",
+  "displayName": "phplsp · PHP Language Server",
+  "publisher": "phplsp",
+  "version": "0.12.0",
+  "description": "PHP 8 与 Laravel 语言服务，提供智能补全、定义跳转、类型推导、重构和工作区诊断。内置 Go 服务器。",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/weeisc/phplsp.git"
+  },
+  "homepage": "https://github.com/weeisc/phplsp#readme",
+  "bugs": "https://github.com/weeisc/phplsp/issues",
+  "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#242664",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "PHP",
+    "Laravel",
+    "Eloquent",
+    "LSP",
+    "IntelliSense",
+    "refactoring"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "工作区索引需要读取本地 PHP 源文件和 Composer 配置。"
+    }
+  },
+  "activationEvents": [
+    "onLanguage:php",
+    "workspaceContains:composer.json",
+    "workspaceContains:**/*.php",
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "files": [
+    "extension.js",
+    "bin/phplsp.exe",
+    "icon.png",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.txt"
+  ],
+  "contributes": {
+    "configurationDefaults": {
+      "php.suggest.basic": false,
+      "[php]": {
+        "editor.wordBasedSuggestions": "off"
+      }
+    },
+    "commands": [
+      {
+        "command": "phplsp.restart",
+        "title": "phplsp: Restart Server"
+      },
+      {
+        "command": "phplsp.fixWorkspace",
+        "title": "phplsp: Fix Selected Workspace Files"
+      },
+      {
+        "command": "phplsp.showOutput",
+        "title": "phplsp: Show Output"
+      }
+    ],
+    "configuration": {
+      "title": "phplsp · PHP 语言服务",
+      "properties": {
+        "phplsp.serverPath": {
+          "type": "string",
+          "default": "",
+          "description": "自定义 phplsp 可执行文件的绝对路径。留空时使用扩展内置服务器。",
+          "scope": "machine"
+        },
+        "phplsp.phpVersion": {
+          "type": "string",
+          "default": "",
+          "enum": [
+            "",
+            "8.0",
+            "8.1",
+            "8.2",
+            "8.3",
+            "8.4"
+          ],
+          "description": "指定目标 PHP 版本。留空时优先读取 composer.json 的 config.platform.php 或 require.php。"
+        },
+        "phplsp.workspaceDiagnostics": {
+          "type": "boolean",
+          "default": true,
+          "description": "索引后在后台检查未打开的 PHP 文件，并在编辑时复查受影响的文件。关闭后只检查打开的文档。"
+        },
+        "phplsp.indexVendor": {
+          "type": "boolean",
+          "default": false,
+          "description": "将 vendor 目录加入完整索引。默认按需加载 Composer 依赖，大项目建议保持关闭。"
+        },
+        "phplsp.trace.server": {
+          "type": "string",
+          "default": "off",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "description": "在输出面板记录语言服务通信。详细模式可能包含源码，排查完成后建议关闭。"
+        },
+        "phplsp.indexExclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "**/.scratch/**"
+          ],
+          "description": "排除工作区索引、自动加载和后台诊断的路径。相对于项目根目录，支持 *、? 和 **。例如 app/Generated/** 或 **/*.gen.php。空数组取消自定义排除。"
+        }
+      }
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "phplsp.fixWorkspace",
+          "when": "workspaceFolderCount > 0"
+        }
+      ]
+    },
+    "semanticTokenTypes": [
+      {
+        "id": "phpTodo",
+        "description": "待办注释"
+      },
+      {
+        "id": "phpFixme",
+        "description": "待修复注释"
+      },
+      {
+        "id": "phpRegexDelimiter",
+        "description": "正则分隔符"
+      },
+      {
+        "id": "phpRegexEscape",
+        "description": "正则转义"
+      },
+      {
+        "id": "phpRegexClass",
+        "description": "正则字符类"
+      },
+      {
+        "id": "phpRegexOperator",
+        "description": "正则运算符和量词"
+      },
+      {
+        "id": "phpRegexGroup",
+        "description": "正则分组"
+      },
+      {
+        "id": "phpRegexModifier",
+        "description": "正则修饰符"
+      }
+    ],
+    "semanticTokenScopes": [
+      {
+        "language": "php",
+        "scopes": {
+          "phpTodo": [
+            "keyword.control"
+          ],
+          "phpFixme": [
+            "invalid.illegal"
+          ],
+          "phpRegexDelimiter": [
+            "keyword.control"
+          ],
+          "phpRegexEscape": [
+            "constant.character.escape"
+          ],
+          "phpRegexClass": [
+            "entity.name.type"
+          ],
+          "phpRegexOperator": [
+            "keyword.control"
+          ],
+          "phpRegexGroup": [
+            "entity.name.function"
+          ],
+          "phpRegexModifier": [
+            "storage.modifier"
+          ]
+        }
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}
