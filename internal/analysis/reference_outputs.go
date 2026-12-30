@@ -2,7 +2,9 @@ package analysis
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
+	"sync"
 
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 
@@ -67,31 +69,78 @@ func (r *typeResolver) callWrites(expr *tree_sitter.Node, name string, depth int
 }
 
 func (r *typeResolver) outputType(w callWrite, depth int) string {
-	if depth > 48 || r.remaining <= 0 {
+	input := func(slot int) string {
+		arg := argumentValue(w.call, uint(slot), "$"+w.sym.Params[slot].Name, r.src)
+		return r.genericArgument(arg, depth+1)
+	}
+	return r.applyOutput(w.sym, w.out, input, func() string { return r.expression(w.arg, depth+1) }, depth, nil)
+}
+
+// Resolve against the live index so editing the leaf invalidates every
+// wrapper, even when the calling file was restored from the workspace cache.
+func (r *typeResolver) applyOutput(sym *index.Symbol, out *index.ReferenceOutput, input func(int) string, previous func() string, depth int, chain []*index.ReferenceOutput) string {
+	if depth > 48 || r.remaining <= 0 || len(chain) >= 12 {
 		return ""
 	}
+	for _, active := range chain {
+		if active == out {
+			return ""
+		}
+	}
+	chain = append(chain, out)
 	r.remaining--
-	resolve := func(typ string) string {
-		if !strings.Contains(typ, "$") {
-			return r.bind(typ, w.sym.Container, w.sym.Container)
+	var resolve func(string) string
+	resolve = func(typ string) string {
+		if !strings.ContainsAny(typ, "$@") {
+			return r.bind(typ, sym.Container, sym.Container)
 		}
 		parts := index.SplitType(typ, '|')
 		for i, t := range parts {
+			if strings.HasPrefix(t, "@") {
+				id, err := strconv.Atoi(t[1:])
+				if err != nil || id < 0 || id >= len(out.Forwards) || r.remaining <= 0 {
+					return ""
+				}
+				r.remaining--
+				fw := out.Forwards[id]
+				before := sync.OnceValue(func() string {
+					if fw.Previous == "@prior" {
+						return previous()
+					}
+					return resolve(fw.Previous)
+				})
+				var callee *index.Symbol
+				if fw.Method == "" {
+					callee = r.idx.FindFunction(fw.Functions)
+				} else {
+					class := fw.Class
+					if class == "self" {
+						class = sym.Container
+					}
+					callee = r.idx.FindMethod(class, fw.Method)
+				}
+				p, args := forwardedOutput(callee, fw)
+				if p == nil {
+					parts[i] = before()
+				} else {
+					parts[i] = r.applyOutput(callee, p, func(slot int) string { return resolve(args[slot]) }, before, depth+1, chain)
+				}
+				continue
+			}
 			if !strings.HasPrefix(t, "$") {
 				continue
 			}
 			param, key, offset := strings.Cut(t, "[")
 			parts[i] = ""
-			for j, p := range w.sym.Params {
+			for j, p := range sym.Params {
 				if "$"+p.Name != param {
 					continue
 				}
-				arg := argumentValue(w.call, uint(j), param, r.src)
-				value := r.genericArgument(arg, depth+1)
+				value := input(j)
 				if offset {
-					for _, f := range index.CommonFields(value) {
-						if f.Key == strings.TrimSuffix(key, "]") {
-							parts[i] = f.Type
+					for _, field := range index.CommonFields(value) {
+						if field.Key == strings.TrimSuffix(key, "]") {
+							parts[i] = field.Type
 							break
 						}
 					}
@@ -103,10 +152,9 @@ func (r *typeResolver) outputType(w callWrite, depth int) string {
 		}
 		return index.MergeTypes(parts...)
 	}
-	out := w.out
 	typ := resolve(out.Type)
 	if out.Prior || out.Type == "" && (len(out.Fields) > 0 || out.Append != "") {
-		prior := r.expression(w.arg, depth+1)
+		prior := previous()
 		if out.Prior {
 			typ = index.MergeTypes(prior, typ)
 		} else {
@@ -146,4 +194,34 @@ func possibleArgument(src []byte, name string) bool {
 		src = src[i+len(name):]
 	}
 	return false
+}
+
+// Arguments can change order at every hop. Only an actual by-reference
+// parameter can change the caller's value.
+func forwardedOutput(sym *index.Symbol, fw index.OutputForward) (*index.ReferenceOutput, []string) {
+	if sym == nil {
+		return nil, nil
+	}
+	args := make([]string, len(sym.Params))
+	var out *index.ReferenceOutput
+	for i, a := range fw.Arguments {
+		slot := i
+		if a.Name != "" {
+			slot = -1
+			for j, p := range sym.Params {
+				if p.Name == a.Name {
+					slot = j
+					break
+				}
+			}
+		}
+		if slot < 0 || slot >= len(args) {
+			return nil, nil
+		}
+		if i == fw.Slot {
+			out = sym.Params[slot].Output
+		}
+		args[slot] = a.Type
+	}
+	return out, args
 }

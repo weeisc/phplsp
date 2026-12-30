@@ -51,6 +51,11 @@ func (r *typeResolver) keys(n *tree_sitter.Node, depth int) string {
 		name := n.Utf8Text(r.src)
 		var alternatives []string
 		for cur := n; cur != nil && !isCallable(cur); cur = cur.Parent() {
+			if cur.Kind() == "foreach_statement" && includesNode(cur.ChildByFieldName("body"), n) {
+				if pair := findFirstNamedChild(cur, "pair"); pair != nil && pair.NamedChildCount() > 0 && pair.NamedChild(0).Utf8Text(r.src) == name {
+					return ""
+				}
+			}
 			if b := cur.Parent(); b == nil || b.Kind() != "compound_statement" && b.Kind() != "program" {
 				continue
 			}
@@ -86,11 +91,7 @@ func (r *typeResolver) singleKey(n *tree_sitter.Node) string {
 	return key
 }
 
-func (r *typeResolver) offsetType(typ string, n *tree_sitter.Node, depth int) string {
-	keys := r.keys(n, depth)
-	if keys == "" {
-		return ""
-	}
+func knownOffsetType(typ, keys string) string {
 	fields := index.CommonFields(typ)
 	var values []string
 	for _, key := range strings.Split(keys, "|") {

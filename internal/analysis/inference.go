@@ -89,6 +89,21 @@ func (r *typeResolver) expression(expr *tree_sitter.Node, depth int) string {
 	}
 	r.remaining--
 	switch expr.Kind() {
+	case "cast_expression":
+		if cast := expr.ChildByFieldName("type"); cast != nil {
+			switch name := strings.ToLower(cast.Utf8Text(r.src)); name {
+			case "integer":
+				return "int"
+			case "real", "double":
+				return "float"
+			case "boolean":
+				return "bool"
+			case "binary":
+				return "string"
+			case "int", "bool", "string", "float", "array":
+				return name
+			}
+		}
 	case "integer":
 		return "int"
 	case "float":
@@ -151,7 +166,15 @@ func (r *typeResolver) expression(expr *tree_sitter.Node, depth int) string {
 			if expr.NamedChildCount() != 2 {
 				return ""
 			}
-			return r.offsetType(typ, expr.NamedChild(1), depth+1)
+			if keys := r.keys(expr.NamedChild(1), depth+1); keys != "" {
+				return knownOffsetType(typ, keys)
+			}
+			return r.runtimeOffset(expr, typ, depth+1)
+		}
+		if typ == "" || typ == "array" || strings.HasPrefix(typ, "array<") {
+			if value := r.runtimeOffset(expr, typ, depth+1); value != "" {
+				return value
+			}
 		}
 		return index.CollectionElement(typ)
 	case "clone_expression", "parenthesized_expression":
@@ -510,6 +533,11 @@ func (r *typeResolver) lookupVariable(node *tree_sitter.Node, depth int) (typ st
 			}
 		}
 		if loopStatement(cur) && includesNode(cur.ChildByFieldName("body"), node) {
+			if block := cur.Parent(); block != nil && block.Kind() == "compound_statement" && bytes.Contains(r.src[block.StartByte():cur.EndByte()], []byte("&")) {
+				if t, ok := r.branchAliases(block, cur, name, depth+1); ok {
+					return t
+				}
+			}
 			if v := r.loopValue(cur, name, depth+1, true); v.written {
 				if !v.prior || v.typ == "" {
 					return v.typ
@@ -567,6 +595,11 @@ func (r *typeResolver) lookupVariable(node *tree_sitter.Node, depth int) (typ st
 			case "if_statement", "try_statement", "switch_statement", "foreach_statement", "for_statement", "while_statement", "do_statement":
 				if !bytes.Contains(r.src[prev.StartByte():prev.EndByte()], []byte(name)) {
 					continue
+				}
+				if prev.Kind() == "foreach_statement" {
+					if t, ok := r.foreachOutput(prev, cur, name, depth+1); ok {
+						return t
+					}
 				}
 				body := r.src[prev.StartByte():prev.EndByte()]
 				if prev.Kind() == "foreach_statement" || bytes.Contains(body, []byte("=")) || possibleArgument(body, name) {

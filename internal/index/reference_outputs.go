@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
@@ -12,10 +13,11 @@ import (
 // ReferenceOutput survives cache reloads without retaining a syntax tree.
 // A $parameter (optionally with a literal offset) is bound at the call site.
 type ReferenceOutput struct {
-	Type   string
-	Prior  bool
-	Fields []ShapeField
-	Append string
+	Type     string
+	Prior    bool
+	Fields   []ShapeField
+	Append   string
+	Forwards []OutputForward
 }
 
 func constantKey(n *tree_sitter.Node, src []byte) string {
@@ -26,11 +28,13 @@ func constantKey(n *tree_sitter.Node, src []byte) string {
 }
 
 type outputFlow struct {
-	scope   *FileScope
-	src     []byte
-	name    string
-	budget  int
-	returns map[string]string
+	scope    *FileScope
+	src      []byte
+	name     string
+	budget   int
+	returns  map[string]string
+	params   *tree_sitter.Node
+	forwards []OutputForward
 }
 
 // Missing entries mean unchanged on this path. An empty value is an unknown
@@ -75,6 +79,7 @@ func (sc *FileScope) referenceOutput(fn *tree_sitter.Node, src []byte, name stri
 	f := outputFlow{scope: sc, src: src, name: name, budget: 384}
 	vars := map[string]string{}
 	params := fn.ChildByFieldName("parameters")
+	f.params = params
 	for i := uint(0); i < params.NamedChildCount(); i++ {
 		if p := params.NamedChild(i).ChildByFieldName("name"); p != nil && p.Utf8Text(src) != name {
 			key := p.Utf8Text(src)
@@ -86,7 +91,7 @@ func (sc *FileScope) referenceOutput(fn *tree_sitter.Node, src []byte, name stri
 		return nil
 	}
 	state := joinOutputs(f.returns, end)
-	var out ReferenceOutput
+	out := ReferenceOutput{Forwards: f.forwards}
 	var keys []string
 	for k := range state {
 		if k == name || strings.HasPrefix(k, name+"[") {
@@ -130,6 +135,7 @@ func (f *outputFlow) walk(n *tree_sitter.Node, vars map[string]string, depth int
 			vars = f.walk(n.NamedChild(i), vars, depth+1)
 		}
 	case "return_statement":
+		f.forward(n.NamedChild(0), vars)
 		f.returns = joinOutputs(f.returns, vars)
 		return nil
 	case "if_statement":
@@ -146,7 +152,18 @@ func (f *outputFlow) walk(n *tree_sitter.Node, vars map[string]string, depth int
 		return joinOutputs(combined, vars)
 	case "foreach_statement", "for_statement", "while_statement", "do_statement":
 		return joinOutputs(vars, f.walk(n.ChildByFieldName("body"), maps.Clone(vars), depth+1))
-	case "unset_statement", "switch_statement", "try_statement":
+	case "unset_statement":
+		for i := uint(0); i < n.NamedChildCount(); i++ {
+			arg := n.NamedChild(i)
+			if arg.Utf8Text(f.src) == f.name {
+				f.budget = 0
+				return nil
+			}
+			if arg.Kind() == "variable_name" {
+				delete(vars, arg.Utf8Text(f.src))
+			}
+		}
+	case "switch_statement", "try_statement":
 		if bytes.Contains(f.src[n.StartByte():n.EndByte()], []byte(f.name)) {
 			f.budget = 0
 			return nil
@@ -156,6 +173,7 @@ func (f *outputFlow) walk(n *tree_sitter.Node, vars map[string]string, depth int
 		if a == nil {
 			return vars
 		}
+		f.forward(a, vars)
 		if a.Kind() == "throw_expression" {
 			return nil
 		}
@@ -175,6 +193,19 @@ func (f *outputFlow) walk(n *tree_sitter.Node, vars map[string]string, depth int
 			key = f.name + "[" + offset + "]"
 		} else if left.Kind() != "variable_name" {
 			return vars
+		}
+		if left.Kind() == "variable_name" && key != f.name {
+			if a.Kind() == "reference_assignment_expression" {
+				if f.isOutput(right, vars) {
+					vars[key] = "@alias"
+				} else {
+					delete(vars, key)
+				}
+				return vars
+			}
+			if vars[key] == "@alias" {
+				key = f.name
+			}
 		}
 		if key == f.name {
 			if a.Kind() == "reference_assignment_expression" {
@@ -280,4 +311,133 @@ func (idx *Index) MayWriteOutput(method string) bool {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	return idx.outputMethods[strings.ToLower(method)] > 0
+}
+
+// OutputForward describes a possible reference call, without assuming the
+// callee is already indexed. Type tokens @0, @1, ... point to earlier calls
+// in the same summary. A later direct assignment replaces the token.
+type OutputForward struct {
+	Functions     []string
+	Class, Method string
+	Arguments     []OutputArgument
+	Slot          int
+	Previous      string
+}
+type OutputArgument struct {
+	Name, Type string
+}
+
+func (f *outputFlow) isOutput(value *tree_sitter.Node, vars map[string]string) bool {
+	if value.Kind() != "variable_name" {
+		return false
+	}
+	key := value.Utf8Text(f.src)
+	return key == f.name || vars[key] == "@alias"
+}
+
+func (f *outputFlow) forward(call *tree_sitter.Node, vars map[string]string) {
+	if call != nil && call.Kind() == "assignment_expression" {
+		call = call.ChildByFieldName("right")
+	}
+	if call == nil {
+		return
+	}
+	args := call.ChildByFieldName("arguments")
+	if args == nil || args.NamedChildCount() > 32 {
+		return
+	}
+	candidate := false
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		if arg.Kind() == "argument" && arg.NamedChildCount() > 0 && f.isOutput(arg.NamedChild(arg.NamedChildCount()-1), vars) {
+			candidate = true
+			break
+		}
+	}
+	if !candidate {
+		return
+	}
+	fw := OutputForward{Slot: -1, Previous: "@prior"}
+	if previous, ok := vars[f.name]; ok {
+		fw.Previous = previous
+	}
+	switch call.Kind() {
+	case "function_call_expression":
+		fn := call.ChildByFieldName("function")
+		if fn == nil || fn.Kind() != "name" && fn.Kind() != "qualified_name" {
+			return
+		}
+		fw.Functions = f.scope.ResolveFunctionCandidates(fn.Utf8Text(f.src))
+	case "member_call_expression", "scoped_call_expression":
+		method := call.ChildByFieldName("name")
+		if method == nil || method.Kind() != "name" {
+			return
+		}
+		fw.Method = method.Utf8Text(f.src)
+		if c := call.ChildByFieldName("scope"); c != nil {
+			if c.Kind() == "relative_scope" {
+				if c.Utf8Text(f.src) == "parent" {
+					return
+				}
+				fw.Class = "self"
+			} else if c.Kind() == "name" || c.Kind() == "qualified_name" {
+				fw.Class = f.scope.ResolveClass(c.Utf8Text(f.src))
+			}
+		} else if obj := call.ChildByFieldName("object"); obj != nil && obj.Kind() == "variable_name" {
+			receiver := obj.Utf8Text(f.src)
+			if receiver == "$this" {
+				fw.Class = "self"
+			} else {
+				for i := uint(0); i < f.params.NamedChildCount(); i++ {
+					p := f.params.NamedChild(i)
+					if name := p.ChildByFieldName("name"); name != nil && name.Utf8Text(f.src) == vars[receiver] {
+						if t := p.ChildByFieldName("type"); t != nil {
+							fw.Class = f.scope.ObjectType(t.Utf8Text(f.src))
+						}
+						break
+					}
+				}
+			}
+		}
+		if fw.Class == "" || CompositeType(fw.Class) {
+			return
+		}
+	default:
+		return
+	}
+	for i := uint(0); i < args.NamedChildCount(); i++ {
+		arg := args.NamedChild(i)
+		if arg.Kind() == "comment" {
+			continue
+		}
+		if arg.Kind() != "argument" || arg.NamedChildCount() == 0 {
+			return
+		}
+		value := arg.NamedChild(arg.NamedChildCount() - 1)
+		if value.Kind() == "variadic_unpacking" {
+			return
+		}
+		a := OutputArgument{}
+		if label := arg.ChildByFieldName("name"); label != nil {
+			a.Name = label.Utf8Text(f.src)
+		}
+		if f.isOutput(value, vars) {
+			if fw.Slot >= 0 {
+				return
+			}
+			fw.Slot = len(fw.Arguments)
+		} else {
+			a.Type = f.value(value, vars, 0)
+		}
+		fw.Arguments = append(fw.Arguments, a)
+	}
+	if fw.Slot < 0 {
+		return
+	}
+	if len(f.forwards) >= 16 {
+		f.budget = 0
+		return
+	}
+	vars[f.name] = "@" + strconv.Itoa(len(f.forwards))
+	f.forwards = append(f.forwards, fw)
 }
