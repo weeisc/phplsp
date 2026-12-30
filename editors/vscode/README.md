@@ -21,6 +21,7 @@
 - 从 PHPDoc 泛型和 Laravel 集合推导常见对象类型。在变量上悬停查看完整类型名，或通过 `editor.inlayHints.enabled` 控制行内提示。
 - `A|B` 提示共同成员，`A&B` 提示两者提供的成员。经过 `instanceof` 或提前返回后，补全随当前分支调整。按 F12 可查看同名成员的多个声明。
 - 在嵌套循环和集合回调中可悬停查看元素类型。对 `User|false` 或 `User|string`，用严格比较或 `is_string` 排除非对象分支后，可继续补全和跳转到 User 的成员。
+- 调用按引用赋值的函数或方法后，输入 `$out->` 查看写回对象的成员。函数体难以静态分析时，可用 `@param-out User $out` 指明调用后的类型。
 - 对 `array{user: User, note?: string}` 等数组结构，在 `$row['']` 引号内选择键名或按 Ctrl+Space，悬停查看字段类型。输入 `$row['user']->` 可继续补全 User 的成员。
 - 在 `map`、`flatMap`、`firstWhere`、`all` 和常见数组函数后继续补全对象成员。优先推荐当前类型成员、已导入的类和最近使用的变量。
 - 输入 `fore`、`try`、`function` 或在表达式中输入 `fn`、`match` 选择片段。按 Tab 切换占位符。多参数调用会提示必填参数名，已有括号时只补全名称。

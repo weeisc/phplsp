@@ -50,6 +50,11 @@ func (v branchValue) then(next branchValue) branchValue {
 }
 
 func (r *typeResolver) branchValue(n *tree_sitter.Node, name string, depth int) branchValue {
+	return r.branchWrites(n, name, depth, nil)
+}
+
+// Reuse the same reachable paths for variable types and finite array keys.
+func (r *typeResolver) branchWrites(n *tree_sitter.Node, name string, depth int, value func(*tree_sitter.Node, int) string) branchValue {
 	if n == nil {
 		return branchValue{}
 	}
@@ -65,11 +70,25 @@ func (r *typeResolver) branchValue(n *tree_sitter.Node, name string, depth int) 
 	r.remaining--
 	switch n.Kind() {
 	case "foreach_statement", "for_statement", "while_statement", "do_statement":
+		if value != nil {
+			return branchValue{written: true}
+		}
 		return r.loopValue(n, name, depth+1, false)
 	case "expression_statement":
 		a := n.NamedChild(0)
 		if a == nil {
 			return branchValue{}
+		}
+		for _, w := range r.callWrites(a, name, depth) {
+			if w.arg.Kind() == "variable_name" && w.arg.Utf8Text(r.src) == name {
+				if value != nil {
+					return branchValue{written: true}
+				}
+				if left := a.ChildByFieldName("left"); left != nil && left.Utf8Text(r.src) == name {
+					break
+				}
+				return branchValue{written: true, typ: r.outputType(w, depth+1)}
+			}
 		}
 		switch a.Kind() {
 		case "assignment_expression", "reference_assignment_expression", "augmented_assignment_expression":
@@ -77,9 +96,12 @@ func (r *typeResolver) branchValue(n *tree_sitter.Node, name string, depth int) 
 				if a.Kind() != "assignment_expression" {
 					return branchValue{written: true}
 				}
+				if value != nil {
+					return branchValue{written: true, typ: value(a.ChildByFieldName("right"), depth+1)}
+				}
 				return branchValue{written: true, typ: r.assignmentType(a, name, depth+1)}
 			}
-			if a.Kind() == "assignment_expression" {
+			if value == nil && a.Kind() == "assignment_expression" {
 				return r.appendedValue(a.ChildByFieldName("left"), a, name, depth)
 			}
 		}
@@ -90,14 +112,14 @@ func (r *typeResolver) branchValue(n *tree_sitter.Node, name string, depth int) 
 			if child.Kind() == "break_statement" && n.Kind() != "compound_statement" {
 				break
 			}
-			state = state.then(r.branchValue(child, name, depth+1))
+			state = state.then(r.branchWrites(child, name, depth+1, value))
 			if state.exits {
 				break
 			}
 		}
 		return state
 	case "if_statement", "try_statement":
-		combined := r.branchValue(n.ChildByFieldName("body"), name, depth+1)
+		combined := r.branchWrites(n.ChildByFieldName("body"), name, depth+1, value)
 		complete := n.Kind() == "try_statement"
 		for i := uint(0); i < n.NamedChildCount(); i++ {
 			c := n.NamedChild(i)
@@ -106,9 +128,9 @@ func (r *typeResolver) branchValue(n *tree_sitter.Node, name string, depth int) 
 				if c.Kind() == "else_clause" {
 					complete = true
 				}
-				combined = combined.join(r.branchValue(c.ChildByFieldName("body"), name, depth+1))
+				combined = combined.join(r.branchWrites(c.ChildByFieldName("body"), name, depth+1, value))
 			case "finally_clause":
-				combined = combined.then(r.branchValue(c.ChildByFieldName("body"), name, depth+1))
+				combined = combined.then(r.branchWrites(c.ChildByFieldName("body"), name, depth+1, value))
 			}
 		}
 		if !complete {
@@ -131,7 +153,7 @@ func (r *typeResolver) branchValue(n *tree_sitter.Node, name string, depth int) 
 			if c.Kind() == "default_statement" {
 				complete = true
 			}
-			state := r.branchValue(c, name, depth+1)
+			state := r.branchWrites(c, name, depth+1, value)
 			last := expressionChild(c)
 			if last == nil || last.Kind() != "break_statement" {
 				state = state.then(tail)

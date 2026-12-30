@@ -26,6 +26,7 @@ type ParamInfo struct {
 	Optional    bool
 	Options     map[string][]string
 	ByReference bool
+	Output      *ReferenceOutput
 	Callback    []string // Argument types supplied to a captured callback.
 }
 
@@ -53,6 +54,7 @@ type Symbol struct {
 	IsPromoted       bool
 	Virtual          bool
 	ClassCast        bool
+	LiteralKey       string // Simple class constants used as array offsets.
 	ClassString      string // Static property initialized with a literal Foo::class.
 	IsReadonly       bool
 	NativeType       string // PHP property or return declaration, excluding PHPDoc and inferred types
@@ -114,6 +116,7 @@ type Index struct {
 	macroProviders map[*TypeSymbol]bool
 	traitUsers     map[string]map[*TypeSymbol]bool
 	files          map[string]*fileSymbols
+	outputMethods  map[string]int
 	byName         map[uint32]map[string]struct{}
 	revisions      map[string]uint64      // per-file tickets invalidate in-flight disk reads
 	typesByFQN     map[string]*TypeSymbol // lowercase FQN
@@ -127,6 +130,7 @@ func New(cfg config.Config, enc document.Encoding) *Index {
 	}
 	idx := &Index{
 		cfg:            cfg,
+		outputMethods:  make(map[string]int),
 		encoding:       enc,
 		files:          make(map[string]*fileSymbols),
 		bindings:       make(map[string]map[*TypeSymbol]string),
@@ -291,6 +295,7 @@ func (idx *Index) removeLocked(key string) {
 		idx.bootstrap = nil
 	}
 	for _, ts := range prev.Types {
+		idx.trackOutputs(ts, -1)
 		delete(idx.macroProviders, ts)
 		for _, trait := range ts.Traits {
 			key := strings.ToLower(trait)
@@ -335,6 +340,9 @@ func (idx *Index) replaceLocked(key string, fsyms *fileSymbols) {
 		return
 	}
 	idx.files[key] = fsyms
+	for _, ts := range fsyms.Types {
+		idx.trackOutputs(ts, 1)
+	}
 	if fsyms.Bootstrap != nil && (idx.cfg.RootPath == "" || key == document.NormalizeURI(config.PathToURI(filepath.Join(idx.cfg.RootPath, "bootstrap", "app.php")))) {
 		idx.bootstrap = fsyms
 	}
@@ -1215,6 +1223,7 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 				cName := cn.Utf8Text(src)
 				ts.Constants[cName] = &Symbol{
 					Name:           cName,
+					LiteralKey:     constantKey(ce.NamedChild(1), src),
 					FQN:            fqn + "::" + cName,
 					HasDeprecated:  sc.HasAttribute(m, src, "Deprecated"),
 					Container:      fqn,
@@ -1323,6 +1332,9 @@ func (sc *FileScope) extractParams(n *tree_sitter.Node, src []byte) []ParamInfo 
 			Optional:    p.ChildByFieldName("default_value") != nil,
 			ByReference: p.ChildByFieldName("reference_modifier") != nil,
 		})
+		if param := &out[len(out)-1]; param.ByReference && !param.Variadic {
+			param.Output = sc.referenceOutput(n, src, pn.Utf8Text(src))
+		}
 	}
 	return out
 }

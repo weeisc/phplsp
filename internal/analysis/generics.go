@@ -4,8 +4,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/weeisc/phplsp/internal/index"
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
+	"github.com/weeisc/phplsp/internal/index"
 )
 
 var templateToken = regexp.MustCompile(`\$[\pL_][\pL_0-9]*`)
@@ -160,10 +160,13 @@ func (r *typeResolver) genericArgument(arg *tree_sitter.Node, depth int) string 
 		if element.Kind() != "array_element_initializer" {
 			return ""
 		}
-		got := r.genericArgument(expressionChild(element), depth+1)
+		v := expressionChild(element)
+		got := r.genericArgument(v, depth+1)
 		if element.NamedChildCount() == 2 {
-			if key := literalKey(element.NamedChild(0), r.src); key != "" {
-				if got == "" {
+			if key := r.singleKey(element.NamedChild(0)); key != "" {
+				if v != nil && v.Kind() == "array_creation_expression" && v.NamedChildCount() == 0 {
+					got = "array"
+				} else if got == "" {
 					got = "mixed"
 				}
 				fields = append(fields, index.ShapeField{Key: key, Type: got})

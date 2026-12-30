@@ -151,13 +151,7 @@ func (r *typeResolver) expression(expr *tree_sitter.Node, depth int) string {
 			if expr.NamedChildCount() != 2 {
 				return ""
 			}
-			key := literalKey(expr.NamedChild(1), r.src)
-			for _, f := range index.CommonFields(typ) {
-				if f.Key == key {
-					return f.Type
-				}
-			}
-			return ""
+			return r.offsetType(typ, expr.NamedChild(1), depth+1)
 		}
 		return index.CollectionElement(typ)
 	case "clone_expression", "parenthesized_expression":
@@ -535,9 +529,12 @@ func (r *typeResolver) lookupVariable(node *tree_sitter.Node, depth int) (typ st
 				}
 			}
 		}
-		shared, fields := r.blockWrites(cur, name)
-		if len(fields) > 0 {
-			tests = append(tests, refinement{fields: fields})
+		effects := r.blockWrites(cur, name, depth)
+		if effects.alias != nil {
+			return *effects.alias
+		}
+		if len(effects.fields) > 0 {
+			tests = append(tests, refinement{fields: effects.fields})
 		}
 		for prev := cur.PrevNamedSibling(); prev != nil; prev = prev.PrevNamedSibling() {
 			if prev.Kind() == "unset_statement" {
@@ -547,7 +544,10 @@ func (r *typeResolver) lookupVariable(node *tree_sitter.Node, depth int) (typ st
 					}
 				}
 			}
-			if shared != nil && shared.Id() == prev.Id() {
+			if effects.shared != nil && effects.shared.Id() == prev.Id() {
+				if effects.call != nil {
+					return r.outputType(*effects.call, depth+1)
+				}
 				if prev.Kind() != "expression_statement" || prev.NamedChild(0).Kind() != "assignment_expression" {
 					return ""
 				}
@@ -568,7 +568,8 @@ func (r *typeResolver) lookupVariable(node *tree_sitter.Node, depth int) (typ st
 				if !bytes.Contains(r.src[prev.StartByte():prev.EndByte()], []byte(name)) {
 					continue
 				}
-				if prev.Kind() == "foreach_statement" || bytes.Contains(r.src[prev.StartByte():prev.EndByte()], []byte("=")) {
+				body := r.src[prev.StartByte():prev.EndByte()]
+				if prev.Kind() == "foreach_statement" || bytes.Contains(body, []byte("=")) || possibleArgument(body, name) {
 					v := r.branchValue(prev, name, depth+1)
 					if v.written {
 						if !v.prior || v.typ == "" {
