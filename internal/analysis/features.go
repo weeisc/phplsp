@@ -41,15 +41,24 @@ func Hover(v document.View, idx *index.Index, pos lsp.Position) *lsp.Hover {
 		sym = &index.Symbol{Detail: typ + " " + variable.Utf8Text(v.Src)}
 	}
 	var b strings.Builder
-	b.WriteString("```php\n")
-	if sym.Detail != "" {
-		b.WriteString(sym.Detail)
-	} else {
-		b.WriteString(sym.FQN)
+	help := describeSymbol(sym)
+	node := nodeAtOffset(v.Root, uint(v.Lines.OffsetFromPosition(pos, v.Encoding)))
+	if sym.Container != "" {
+		owner := sym.Container[strings.LastIndex(sym.Container, "\\")+1:]
+		if sym.Kind == lsp.SymbolMethod && node != nil && node.Parent() != nil && node.Parent().Kind() == "scoped_call_expression" {
+			if scope := node.Parent().ChildByFieldName("scope"); scope != nil && scope.Kind() == "name" {
+				name := scope.Utf8Text(v.Src)
+				if !strings.EqualFold(name, owner) {
+					owner = name + " → " + owner
+				}
+			}
+		}
+		b.WriteString("**" + owner + "** · ")
 	}
+	b.WriteString("*phplsp*\n\n```php\n")
+	b.WriteString(help.hoverSignature(sym, idx))
 	b.WriteString("\n```")
 	if sym.Generic != nil {
-		node := nodeAtOffset(v.Root, uint(v.Lines.OffsetFromPosition(pos, v.Encoding)))
 		if node != nil && node.Parent() != nil && node.Parent().ChildByFieldName("arguments") != nil {
 			call := node.Parent()
 			sc := index.ParseFileScope(v.Root, v.Src, call.StartByte())
@@ -59,9 +68,11 @@ func Hover(v document.View, idx *index.Index, pos lsp.Position) *lsp.Hover {
 			}
 		}
 	}
-	if sym.Doc != "" {
-		b.WriteString("\n\n")
-		b.WriteString(sym.Doc)
+	if doc := help.documentation(true); doc != nil {
+		b.WriteString("\n\n---\n\n" + doc.Value)
+	}
+	if source := hoverSource(sym, idx); source != "" {
+		b.WriteString("\n\n" + source)
 	}
 	return &lsp.Hover{
 		Contents: lsp.MarkupContent{

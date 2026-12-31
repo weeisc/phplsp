@@ -46,20 +46,23 @@ func SignatureHelp(v document.View, idx *index.Index, pos lsp.Position) *lsp.Sig
 			}
 		}
 	}
+	help := describeSymbol(calleeSym)
 	for _, p := range calleeSym.Params {
-		params = append(params, lsp.ParameterInformation{Label: p.Label})
+		info := lsp.ParameterInformation{Label: p.Label}
+		if doc := help.paramDocs[p.Name]; doc != "" {
+			info.Documentation = &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: doc}
+		}
+		params = append(params, info)
 	}
 	if len(params) > 0 && int(activeParam) >= len(params) {
 		activeParam = uint32(len(params) - 1)
 	}
 
 	sig := lsp.SignatureInformation{
-		Label:           calleeSym.Detail,
+		Label:           help.detail,
+		Documentation:   help.documentation(len(help.paramDocs) == 0),
 		Parameters:      params,
 		ActiveParameter: &activeParam,
-	}
-	if calleeSym.Doc != "" {
-		sig.Documentation = &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: calleeSym.Doc}
 	}
 
 	return &lsp.SignatureHelp{
@@ -74,11 +77,11 @@ func SignatureHelp(v document.View, idx *index.Index, pos lsp.Position) *lsp.Sig
 // active PHP 8.0+ named argument label (e.g. `needle:`).
 func findOpenCall(before []byte) (openIdx int, commas int, namedArg string) {
 	type callFrame struct {
-		openIdx   int
-		commas    int
-		segStart  int
-		depthBrk  int
-		depthBrc  int
+		openIdx  int
+		commas   int
+		segStart int
+		depthBrk int
+		depthBrc int
 	}
 	var stack []callFrame
 	inSingle := false
@@ -209,6 +212,10 @@ func resolveCalleeBeforeParen(beforeParen []byte, cursorNode *tree_sitter.Node, 
 		r := strings.TrimSuffix(rest, "new")
 		if r == "" || !isIdentChar(rune(r[len(r)-1])) {
 			cls := sc.ResolveClass(name)
+			switch strings.ToLower(name) {
+			case "self", "static", "parent":
+				cls = resolveStaticTargetClass(name, sc, enclosingClass, idx)
+			}
 			if m := idx.FindMethod(cls, "__construct"); m != nil {
 				return m
 			}

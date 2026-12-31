@@ -20,7 +20,7 @@ import (
 
 const (
 	ServerName    = "phplsp"
-	ServerVersion = "0.16.0"
+	ServerVersion = "0.16.1"
 )
 
 // Server coordinates LSP lifecycle, document sync, workspace index, diagnostics, and requests.

@@ -2,7 +2,7 @@
   "name": "phplsp-client",
   "displayName": "phplsp · PHP Language Server",
   "publisher": "phplsp",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "PHP 8 与 Laravel 语言服务，提供智能补全、定义跳转、类型推导、重构和工作区诊断。内置 Go 服务器。",
   "license": "MIT",
   "repository": {

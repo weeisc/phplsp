@@ -73,35 +73,45 @@ func emitCallHints(call *tree_sitter.Node, v document.View, idx *index.Index, ou
 		return
 	}
 
-	for i := uint(0); i < args.NamedChildCount(); i++ {
-		if int(i) >= len(sym.Params) {
+	slot := 0
+	for i := uint(0); i < args.NamedChildCount() && slot < len(sym.Params); i++ {
+		arg := args.NamedChild(i)
+		if arg.Kind() == "comment" {
+			continue
+		}
+		if arg.Kind() != "argument" || arg.NamedChildCount() == 0 || arg.ChildByFieldName("name") != nil {
 			break
 		}
-		arg := args.NamedChild(i)
-		if arg == nil || arg.Kind() != "argument" || arg.StartByte() < startOff || arg.StartByte() > endOff {
+		expr := arg.NamedChild(arg.NamedChildCount() - 1)
+		if expr.Kind() == "variadic_unpacking" {
+			break
+		}
+		param := sym.Params[slot]
+		slot++
+		if arg.StartByte() < startOff || arg.StartByte() >= endOff || param.Name == "" {
 			continue
 		}
-		// Skip PHP 8.0+ named arguments (they already display the parameter name).
-		if arg.ChildByFieldName("name") != nil {
-			continue
-		}
-		param := sym.Params[i]
-		if param.Name == "" {
-			continue
-		}
-		// Skip trivial hints where the passed variable already matches the parameter name.
-		if arg.NamedChildCount() == 1 {
-			expr := arg.NamedChild(0)
-			if expr != nil && expr.Kind() == "variable_name" {
-				if strings.EqualFold(strings.TrimPrefix(expr.Utf8Text(v.Src), "$"), param.Name) {
-					continue
-				}
+		// Property names are often already visible at the call site. For a
+		// single nested call, leave the outer name in signature help.
+		switch expr.Kind() {
+		case "variable_name":
+			if strings.EqualFold(strings.TrimPrefix(expr.Utf8Text(v.Src), "$"), param.Name) {
+				continue
+			}
+		case "member_access_expression", "nullsafe_member_access_expression", "scoped_property_access_expression":
+			if name := expr.ChildByFieldName("name"); name != nil && strings.EqualFold(strings.TrimPrefix(name.Utf8Text(v.Src), "$"), param.Name) {
+				continue
+			}
+		case "object_creation_expression", "function_call_expression", "member_call_expression", "nullsafe_member_call_expression", "scoped_call_expression", "subscript_expression":
+			if len(sym.Params) == 1 {
+				continue
 			}
 		}
 		pos := v.Lines.PositionFromOffset(int(arg.StartByte()), v.Encoding)
 		*out = append(*out, lsp.InlayHint{
 			Position:     pos,
 			Label:        param.Name + ":",
+			Tooltip:      &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: codeLabel(param.Label) + " · phplsp"},
 			Kind:         lsp.InlayHintParameter,
 			PaddingRight: true,
 		})
@@ -178,5 +188,5 @@ func emitTypeHint(variable *tree_sitter.Node, v document.View, idx *index.Index,
 	if len(label) > 80 {
 		return
 	}
-	*out = append(*out, lsp.InlayHint{Position: v.Lines.PositionFromOffset(int(variable.EndByte()), v.Encoding), Kind: lsp.InlayHintType, Label: ": " + label})
+	*out = append(*out, lsp.InlayHint{Position: v.Lines.PositionFromOffset(int(variable.EndByte()), v.Encoding), Kind: lsp.InlayHintType, Label: ": " + label, Tooltip: &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: codeLabel(typ) + " · phplsp"}})
 }

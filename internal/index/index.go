@@ -148,6 +148,8 @@ func New(cfg config.Config, enc document.Encoding) *Index {
 	return idx
 }
 
+func (idx *Index) RootPath() string { return idx.cfg.RootPath }
+
 func (idx *Index) PHPVersion() config.PHPVersion { return idx.cfg.PHPVersion }
 
 func (idx *Index) SetEncoding(enc document.Encoding) {

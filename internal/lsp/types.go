@@ -509,10 +509,11 @@ const (
 )
 
 type InlayHint struct {
-	Position     Position      `json:"position"`
-	Label        string        `json:"label"`
-	Kind         InlayHintKind `json:"kind,omitempty"`
-	PaddingRight bool          `json:"paddingRight,omitempty"`
+	Position     Position       `json:"position"`
+	Label        string         `json:"label"`
+	Tooltip      *MarkupContent `json:"tooltip,omitempty"`
+	Kind         InlayHintKind  `json:"kind,omitempty"`
+	PaddingRight bool           `json:"paddingRight,omitempty"`
 }
 
 type InlayHintParams struct {

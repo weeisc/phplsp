@@ -153,9 +153,7 @@ func Completion(v document.View, idx *index.Index, target config.PHPVersion, pos
 			Detail:   ts.FQN,
 			SortText: rank + "_" + strings.ToLower(label) + "_" + ts.FQN,
 		}
-		if ts.Doc != "" {
-			item.Documentation = &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: ts.Doc}
-		}
+		item.Documentation = describeSymbol(&ts.Symbol).documentation(true)
 		if insertUse != nil && !ts.IsBuiltin && needsUseImport(ts.FQN, sc) {
 			item.AdditionalTextEdits = []lsp.TextEdit{insertUse(ts.FQN)}
 		}
@@ -170,16 +168,15 @@ func Completion(v document.View, idx *index.Index, target config.PHPVersion, pos
 		if lowerPrefix != "" && !strings.HasPrefix(strings.ToLower(fn.Name), lowerPrefix) {
 			continue
 		}
+		help := describeSymbol(fn)
 		item := lsp.CompletionItem{
 			Label:    fn.Name,
 			Kind:     lsp.CompletionFunction,
-			Detail:   fn.Detail,
+			Detail:   help.detail,
 			SortText: "4_" + strings.ToLower(fn.Name),
 		}
 		callInsertion(&item, fn.Params, hasParen)
-		if fn.Doc != "" {
-			item.Documentation = &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: fn.Doc}
-		}
+		item.Documentation = help.documentation(true)
 		list.Items = append(list.Items, item)
 	}
 
@@ -229,13 +226,14 @@ func completeInstanceMembers(idx *index.Index, classFQN, prefix, caller string, 
 		if lowerPrefix != "" && !strings.HasPrefix(strings.ToLower(m.Name), lowerPrefix) {
 			continue
 		}
-		detail := m.Detail
+		help := describeSymbol(m)
+		detail := help.detail
 		sortText := memberRank(m, classFQN, "1")
 		if m.IsStatic {
 			// In PHP, static methods are callable via $instance->method(),
 			// so surface them below instance members instead of letting the
 			// editor fall back to plain word completion without parentheses.
-			detail = "static " + m.Detail
+			detail = "static " + help.detail
 			sortText = "6_" + m.Name
 		}
 		it := lsp.CompletionItem{
@@ -245,9 +243,7 @@ func completeInstanceMembers(idx *index.Index, classFQN, prefix, caller string, 
 			SortText: sortText,
 		}
 		callInsertion(&it, m.Params, hasParen)
-		if m.Doc != "" {
-			it.Documentation = &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: m.Doc}
-		}
+		it.Documentation = help.documentation(true)
 		items = append(items, it)
 	}
 	for _, p := range props {
@@ -264,9 +260,7 @@ func completeInstanceMembers(idx *index.Index, classFQN, prefix, caller string, 
 			Detail:   p.Detail,
 			SortText: memberRank(p, classFQN, "2"),
 		}
-		if p.Doc != "" {
-			it.Documentation = &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: p.Doc}
-		}
+		it.Documentation = describeSymbol(p).documentation(true)
 		items = append(items, it)
 	}
 	sortCompletions(items, prefix)
@@ -303,9 +297,7 @@ func completeStaticMembers(idx *index.Index, classFQN, prefix, caller string, al
 			Detail:   c.Detail,
 			SortText: "1_" + c.Name,
 		}
-		if c.Doc != "" {
-			it.Documentation = &lsp.MarkupContent{Kind: lsp.MarkupMarkdown, Value: c.Doc}
-		}
+		it.Documentation = describeSymbol(c).documentation(true)
 		items = append(items, it)
 	}
 	for _, m := range methods {
@@ -315,11 +307,13 @@ func completeStaticMembers(idx *index.Index, classFQN, prefix, caller string, al
 		if lowerPrefix != "" && !strings.HasPrefix(strings.ToLower(m.Name), lowerPrefix) {
 			continue
 		}
+		help := describeSymbol(m)
 		it := lsp.CompletionItem{
-			Label:    m.Name,
-			Kind:     lsp.CompletionMethod,
-			Detail:   m.Detail,
-			SortText: memberRank(m, classFQN, "2"),
+			Label:         m.Name,
+			Kind:          lsp.CompletionMethod,
+			Detail:        help.detail,
+			Documentation: help.documentation(true),
+			SortText:      memberRank(m, classFQN, "2"),
 		}
 		callInsertion(&it, m.Params, hasParen)
 		items = append(items, it)
@@ -332,10 +326,11 @@ func completeStaticMembers(idx *index.Index, classFQN, prefix, caller string, al
 			continue
 		}
 		items = append(items, lsp.CompletionItem{
-			Label:    p.Name,
-			Kind:     lsp.CompletionProperty,
-			Detail:   p.Detail,
-			SortText: "3_" + p.Name,
+			Label:         p.Name,
+			Kind:          lsp.CompletionProperty,
+			Detail:        p.Detail,
+			SortText:      "3_" + p.Name,
+			Documentation: describeSymbol(p).documentation(true),
 		})
 	}
 	sortCompletions(items, prefix)
