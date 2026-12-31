@@ -39,12 +39,44 @@ type CallEdge struct {
 
 type SemanticTokensOptions struct {
 	Legend SemanticTokensLegend `json:"legend"`
-	Full   bool                 `json:"full"`
+	Full   SemanticFullOptions  `json:"full"`
 }
 type SemanticTokensLegend struct {
 	TokenTypes     []string `json:"tokenTypes"`
 	TokenModifiers []string `json:"tokenModifiers"`
 }
+type SemanticFullOptions struct {
+	Delta bool `json:"delta"`
+}
 type SemanticTokens struct {
-	Data []uint32 `json:"data"`
+	ResultID string   `json:"resultId,omitempty"`
+	Data     []uint32 `json:"data"`
+}
+
+type FoldingRange struct {
+	StartLine uint32 `json:"startLine"`
+	EndLine   uint32 `json:"endLine"`
+	Kind      string `json:"kind,omitempty"`
+}
+type SelectionRange struct {
+	Range  Range           `json:"range"`
+	Parent *SelectionRange `json:"parent,omitempty"`
+}
+type DiagnosticOptions struct {
+	InterFileDependencies bool `json:"interFileDependencies"`
+	WorkspaceDiagnostics  bool `json:"workspaceDiagnostics"`
+}
+type WorkspaceOptions struct {
+	FileOperations map[string]FileOperationRegistration `json:"fileOperations"`
+}
+type FileOperationRegistration struct {
+	Filters []FileOperationFilter `json:"filters"`
+}
+type FileOperationFilter struct {
+	Scheme  string            `json:"scheme"`
+	Pattern map[string]string `json:"pattern"`
+}
+type FileRename struct {
+	OldURI string `json:"oldUri"`
+	NewURI string `json:"newUri"`
 }

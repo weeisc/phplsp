@@ -17,6 +17,7 @@ func (s *Server) startIndex() {
 	s.work.Add(1)
 	go func() {
 		defer s.work.Done()
+		defer close(s.scanDone)
 
 		started := time.Now()
 		dir, err := os.UserCacheDir()
@@ -167,6 +168,9 @@ func (s *Server) runWithSlots(id json.RawMessage, release func(), waitForIndex b
 // Keep interactive requests independent of a diagnostic pass. Wait for the
 // edit burst to settle before cloning the AST, and bound concurrent work.
 func (s *Server) scheduleDiagnostics(uri string, version int, lines *document.LineIndex) {
+	if s.pullDiagnostics && !s.cfg.WorkspaceDiagnostics {
+		return
+	}
 	s.work.Add(1)
 	go func() {
 		defer s.work.Done()

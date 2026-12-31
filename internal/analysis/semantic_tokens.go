@@ -15,7 +15,9 @@ import (
 	"github.com/weeisc/phplsp/internal/lsp"
 )
 
-var EditorTokenTypes = []string{"phpTodo", "phpFixme", "phpRegexDelimiter", "phpRegexEscape", "phpRegexClass", "phpRegexOperator", "phpRegexGroup", "phpRegexModifier"}
+var EditorTokenTypes = []string{"phpTodo", "phpFixme", "phpRegexDelimiter", "phpRegexEscape", "phpRegexClass", "phpRegexOperator", "phpRegexGroup", "phpRegexModifier", "namespace", "class", "interface", "enum", "type", "function", "method", "property", "variable", "parameter", "enumMember"}
+
+var EditorTokenModifiers = []string{"declaration", "static", "readonly", "abstract"}
 
 const (
 	todoToken uint32 = iota
@@ -26,17 +28,32 @@ const (
 	operatorToken
 	groupToken
 	modifierToken
+	namespaceToken
+	classNameToken
+	interfaceToken
+	enumToken
+	typeToken
+	functionToken
+	methodToken
+	propertyToken
+	variableToken
+	parameterToken
+	enumMemberToken
 )
 
 var commentMarker = regexp.MustCompile(`(?i)\b(?:TODO|FIXME)\b`)
 var quantifier = regexp.MustCompile(`^\{(?:[0-9]+(?:,[0-9]*)?|,[0-9]+)\}`)
 
 type tokenSpan struct {
-	start, end int
-	kind       uint32
+	start, end      int
+	kind, modifiers uint32
 }
 
 func SemanticTokens(ctx context.Context, v document.View, idx *index.Index) lsp.SemanticTokens {
+	return DocumentTokens(ctx, v, idx, false)
+}
+
+func DocumentTokens(ctx context.Context, v document.View, idx *index.Index, php bool) lsp.SemanticTokens {
 	out := lsp.SemanticTokens{Data: []uint32{}}
 	if v.Root == nil {
 		return out
@@ -44,12 +61,33 @@ func SemanticTokens(ctx context.Context, v document.View, idx *index.Index) lsp.
 	var spans []tokenSpan
 	// Calls in the same namespace share imports until the next use clause.
 	var scope *index.FileScope
+	var params map[string]bool
 	var walk func(*tree_sitter.Node)
 	walk = func(n *tree_sitter.Node) {
 		if ctx.Err() != nil {
 			return
 		}
 		kind := n.Kind()
+		if php {
+			if isCallable(n) {
+				previous := params
+				defer func() { params = previous }()
+				params = map[string]bool{}
+				if args := n.ChildByFieldName("parameters"); args != nil {
+					for i := uint(0); i < args.NamedChildCount(); i++ {
+						if name := args.NamedChild(i).ChildByFieldName("name"); name != nil {
+							params[name.Utf8Text(v.Src)] = true
+						}
+					}
+				}
+			}
+			if kind == "variable_name" || kind == "name" {
+				if token, mods := phpNameToken(n, v.Src, params); token != 0 {
+					spans = append(spans, tokenSpan{int(n.StartByte()), int(n.EndByte()), token, mods})
+				}
+				return
+			}
+		}
 		switch kind {
 		case "namespace_definition", "namespace_use_declaration":
 			scope = nil
@@ -60,7 +98,7 @@ func SemanticTokens(ctx context.Context, v document.View, idx *index.Index) lsp.
 				if bytes.EqualFold(raw[m[0]:m[1]], []byte("FIXME")) {
 					k = fixmeToken
 				}
-				spans = append(spans, tokenSpan{int(n.StartByte()) + m[0], int(n.StartByte()) + m[1], k})
+				spans = append(spans, tokenSpan{int(n.StartByte()) + m[0], int(n.StartByte()) + m[1], k, 0})
 			}
 			return
 		case "function_call_expression":
@@ -124,7 +162,7 @@ func SemanticTokens(ctx context.Context, v document.View, idx *index.Index) lsp.
 		if at.Line == prev.Line {
 			delta -= prev.Character
 		}
-		out.Data = append(out.Data, at.Line-prev.Line, delta, locus.Character-at.Character, s.kind, 0)
+		out.Data = append(out.Data, at.Line-prev.Line, delta, locus.Character-at.Character, s.kind, s.modifiers)
 		prev = at
 	}
 	return out
@@ -152,7 +190,7 @@ func regexSpans(v document.View, n *tree_sitter.Node, out *[]tokenSpan) {
 		base++
 	}
 	offsets = offsets[len(decoded)-len(pattern):]
-	emit := func(i, j int, k uint32) { *out = append(*out, tokenSpan{base + offsets[i], base + offsets[j], k}) }
+	emit := func(i, j int, k uint32) { *out = append(*out, tokenSpan{base + offsets[i], base + offsets[j], k, 0}) }
 	emit(0, 1, delimiterToken)
 	for i := 1; i < end; {
 		start := i
@@ -207,4 +245,114 @@ func regexSpans(v document.View, n *tree_sitter.Node, out *[]tokenSpan) {
 			emit(i, i+1, modifierToken)
 		}
 	}
+}
+
+// Classify from syntax and lexical scope. Avoid type inference or disk I/O
+// for each identifier during an edit.
+func phpNameToken(n *tree_sitter.Node, src []byte, params map[string]bool) (uint32, uint32) {
+	p := n.Parent()
+	if p == nil {
+		return 0, 0
+	}
+	const (
+		declaration = 1
+		static      = 2
+		readonly    = 4
+		abstract    = 8
+	)
+	decl := func(k, flags uint32) (uint32, uint32) {
+		flags |= declaration
+		for i := uint(0); i < p.NamedChildCount(); i++ {
+			switch p.NamedChild(i).Kind() {
+			case "static_modifier":
+				flags |= static
+			case "readonly_modifier":
+				flags |= readonly
+			case "abstract_modifier":
+				flags |= abstract
+			}
+		}
+		return k, flags
+	}
+	if n.Kind() == "variable_name" {
+		switch p.Kind() {
+		case "simple_parameter", "variadic_parameter", "property_promotion_parameter":
+			if fieldEqual(p, "name", n) {
+				return decl(parameterToken, 0)
+			}
+		case "property_element":
+			if fieldEqual(p, "name", n) {
+				p = p.Parent()
+				return decl(propertyToken, 0)
+			}
+		case "scoped_property_access_expression":
+			if fieldEqual(p, "name", n) {
+				return propertyToken, static
+			}
+		}
+		if params[n.Utf8Text(src)] {
+			return parameterToken, 0
+		}
+		return variableToken, 0
+	}
+	switch p.Kind() {
+	case "class_declaration":
+		return decl(classNameToken, 0)
+	case "trait_declaration":
+		return decl(typeToken, 0)
+	case "interface_declaration":
+		return decl(interfaceToken, 0)
+	case "enum_declaration":
+		return decl(enumToken, 0)
+	case "enum_case":
+		if fieldEqual(p, "name", n) {
+			return decl(enumMemberToken, readonly)
+		}
+	case "function_definition":
+		return decl(functionToken, 0)
+	case "method_declaration":
+		return decl(methodToken, 0)
+	case "const_element":
+		if p.NamedChild(0).Id() == n.Id() {
+			return decl(variableToken, readonly)
+		}
+	case "member_call_expression", "nullsafe_member_call_expression", "scoped_call_expression":
+		if fieldEqual(p, "name", n) {
+			if p.Kind() == "scoped_call_expression" {
+				return methodToken, static
+			}
+			return methodToken, 0
+		}
+	case "member_access_expression", "nullsafe_member_access_expression":
+		if fieldEqual(p, "name", n) {
+			return propertyToken, 0
+		}
+	case "class_constant_access_expression":
+		if p.NamedChild(0).Id() != n.Id() {
+			return propertyToken, static | readonly
+		}
+	case "namespace_name":
+		return namespaceToken, 0
+	case "qualified_name", "relative_name":
+		n = p
+	}
+	if clause := n.Parent(); clause != nil && clause.Kind() == "namespace_use_clause" {
+		if decl := findAncestorKind(clause, "namespace_use_declaration"); decl != nil {
+			switch index.ImportKind(decl, clause) {
+			case "function":
+				return functionToken, 0
+			case "const":
+				return variableToken, readonly
+			default:
+				return classNameToken, 0
+			}
+		}
+	}
+	switch nameUseKind(n) {
+	case "class":
+		return classNameToken, 0
+	case "function":
+		return functionToken, 0
+	}
+	return 0, 0
 }

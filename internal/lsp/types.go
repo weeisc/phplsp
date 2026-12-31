@@ -130,6 +130,12 @@ type CodeActionOptions struct {
 }
 
 type ServerCapabilities struct {
+	DeclarationProvider       bool                     `json:"declarationProvider,omitempty"`
+	TypeDefinitionProvider    bool                     `json:"typeDefinitionProvider,omitempty"`
+	SelectionRangeProvider    bool                     `json:"selectionRangeProvider,omitempty"`
+	FoldingRangeProvider      bool                     `json:"foldingRangeProvider,omitempty"`
+	DiagnosticProvider        *DiagnosticOptions       `json:"diagnosticProvider,omitempty"`
+	Workspace                 *WorkspaceOptions        `json:"workspace,omitempty"`
 	CodeLensProvider          *CodeLensOptions         `json:"codeLensProvider,omitempty"`
 	CallHierarchyProvider     bool                     `json:"callHierarchyProvider,omitempty"`
 	TypeHierarchyProvider     bool                     `json:"typeHierarchyProvider,omitempty"`
@@ -175,6 +181,11 @@ type InitializeParams struct {
 type ClientCapabilities struct {
 	General      *GeneralClientCapabilities `json:"general,omitempty"`
 	TextDocument struct {
+		Diagnostic     *struct{} `json:"diagnostic"`
+		SemanticTokens *struct{} `json:"semanticTokens"`
+		FoldingRange   struct {
+			RangeLimit int `json:"rangeLimit"`
+		} `json:"foldingRange"`
 		Completion struct {
 			CompletionItem struct {
 				SnippetSupport bool `json:"snippetSupport"`

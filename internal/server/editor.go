@@ -12,7 +12,9 @@ func (s *Server) onEditor(msg lsp.IncomingMessage) {
 	var p struct {
 		lsp.TextDocumentPositionParams
 		lsp.CodeLens
-		Item lsp.HierarchyItem `json:"item"`
+		Positions []lsp.Position    `json:"positions"`
+		Previous  string            `json:"previousResultId"`
+		Item      lsp.HierarchyItem `json:"item"`
 	}
 	if err := json.Unmarshal(msg.Params, &p); err != nil {
 		_ = s.transport.SendError(msg.ID, lsp.CodeInvalidParams, err.Error())
@@ -41,7 +43,7 @@ func (s *Server) onEditor(msg lsp.IncomingMessage) {
 		open = s.docs.OpenSnapshots()
 	}
 	v, release := s.docs.Snapshot(uri)
-	wait := msg.Method != "textDocument/codeLens" && msg.Method != "textDocument/semanticTokens/full"
+	wait := msg.Method == "codeLens/resolve" || msg.Method == "textDocument/prepareCallHierarchy" || msg.Method == "textDocument/prepareTypeHierarchy"
 	s.runWithSlots(msg.ID, release, wait, slots, func(ctx context.Context) any {
 		switch msg.Method {
 		case "textDocument/codeLens":
@@ -49,7 +51,17 @@ func (s *Server) onEditor(msg lsp.IncomingMessage) {
 		case "codeLens/resolve":
 			return analysis.ResolveLens(ctx, p.CodeLens, v, s.idx, open)
 		case "textDocument/semanticTokens/full":
-			return analysis.SemanticTokens(ctx, v, s.idx)
+			return s.tokens(ctx, v, "")
+		case "textDocument/semanticTokens/full/delta":
+			return s.tokens(ctx, v, p.Previous)
+		case "textDocument/declaration":
+			return analysis.Declaration(v, s.idx, p.Position)
+		case "textDocument/typeDefinition":
+			return analysis.TypeDefinition(v, s.idx, p.Position)
+		case "textDocument/foldingRange":
+			return analysis.FoldingRanges(ctx, v, s.foldLimit)
+		case "textDocument/selectionRange":
+			return analysis.SelectionRanges(v, p.Positions)
 		default:
 			return analysis.PrepareHierarchy(v, s.idx, p.Position, msg.Method == "textDocument/prepareTypeHierarchy")
 		}

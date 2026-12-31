@@ -720,6 +720,16 @@ func (idx *Index) CollectMembers(classFQN, caller string) (methods, props, const
 	return methods, props, consts
 }
 
+func (idx *Index) IndexedURIs() []string {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	uris := make([]string, 0, len(idx.files))
+	for uri := range idx.files {
+		uris = append(uris, uri)
+	}
+	return uris
+}
+
 func (idx *Index) AllTypes() []*TypeSymbol {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()

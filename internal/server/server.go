@@ -20,33 +20,41 @@ import (
 
 const (
 	ServerName    = "phplsp"
-	ServerVersion = "0.14.2"
+	ServerVersion = "0.15.0"
 )
 
 // Server coordinates LSP lifecycle, document sync, workspace index, diagnostics, and requests.
 type Server struct {
-	transport      *lsp.Transport
-	docs           *document.Manager
-	idx            *index.Index
-	cfg            config.Config
-	logger         *log.Logger
-	initialized    bool
-	snippetSupport bool
-	shutting       bool
-	exitCode       int
-	ctx            context.Context
-	cancel         context.CancelFunc
-	work           sync.WaitGroup
-	ready          chan struct{}
-	indexOnce      sync.Once
-	slots          chan struct{}
-	lensSlots      chan struct{}
-	edits          atomic.Uint64
-	diagnosticsMu  sync.Mutex
-	workspace      workspaceChecks
-	diagnosticSlot chan struct{}
-	pendingMu      sync.Mutex
-	pending        map[string]context.CancelFunc
+	transport       *lsp.Transport
+	docs            *document.Manager
+	idx             *index.Index
+	cfg             config.Config
+	logger          *log.Logger
+	initialized     bool
+	snippetSupport  bool
+	shutting        bool
+	exitCode        int
+	ctx             context.Context
+	cancel          context.CancelFunc
+	work            sync.WaitGroup
+	ready           chan struct{}
+	indexOnce       sync.Once
+	slots           chan struct{}
+	lensSlots       chan struct{}
+	edits           atomic.Uint64
+	diagnosticsMu   sync.Mutex
+	workspace       workspaceChecks
+	pullDiagnostics bool
+	scanDone        chan struct{}
+	workspacePull   chan struct{}
+	phpTokens       bool
+	foldLimit       int
+	tokensMu        sync.Mutex
+	tokenID         uint64
+	lastTokens      map[string]tokenSnapshot
+	diagnosticSlot  chan struct{}
+	pendingMu       sync.Mutex
+	pending         map[string]context.CancelFunc
 }
 
 func New(r io.Reader, w io.Writer, logger *log.Logger) (*Server, error) {
@@ -63,6 +71,8 @@ func New(r io.Reader, w io.Writer, logger *log.Logger) (*Server, error) {
 		ctx:            ctx,
 		cancel:         cancel,
 		ready:          make(chan struct{}),
+		scanDone:       make(chan struct{}),
+		workspacePull:  make(chan struct{}, 1),
 		slots:          make(chan struct{}, 2),
 		lensSlots:      make(chan struct{}, 2),
 		diagnosticSlot: make(chan struct{}, 1),
@@ -149,6 +159,12 @@ func (s *Server) handleMessage(msg lsp.IncomingMessage) bool {
 		s.onRefactor(msg)
 	case "textDocument/documentSymbol":
 		s.onDocumentSymbol(msg)
+	case "textDocument/diagnostic", "workspace/diagnostic":
+		s.onDiagnosticRequest(msg)
+	case "workspace/willRenameFiles", "workspace/didRenameFiles":
+		s.onFileRename(msg)
+	case "textDocument/declaration", "textDocument/typeDefinition", "textDocument/selectionRange", "textDocument/foldingRange", "textDocument/semanticTokens/full/delta":
+		s.onEditor(msg)
 	case "textDocument/definition":
 		s.onDefinition(msg)
 	case "textDocument/hover":
@@ -197,9 +213,21 @@ func (s *Server) onInitialize(msg lsp.IncomingMessage) {
 	s.idx = index.New(s.cfg, enc)
 	s.logger.Printf("initialized (php=%s, root=%q, encoding=%s)", s.cfg.PHPVersion, s.cfg.RootPath, enc)
 	s.initialized = true
+	s.phpTokens = params.Capabilities.TextDocument.SemanticTokens != nil
+	s.foldLimit = params.Capabilities.TextDocument.FoldingRange.RangeLimit
+	s.pullDiagnostics = params.Capabilities.TextDocument.Diagnostic != nil
+	files := lsp.FileOperationRegistration{Filters: []lsp.FileOperationFilter{
+		{Scheme: "file", Pattern: map[string]string{"glob": "**/*.php", "matches": "file"}},
+		{Scheme: "file", Pattern: map[string]string{"glob": "**/*", "matches": "folder"}},
+	}}
 
 	result := lsp.InitializeResult{
 		Capabilities: lsp.ServerCapabilities{
+			DeclarationProvider:    true,
+			TypeDefinitionProvider: true,
+			FoldingRangeProvider:   true,
+			SelectionRangeProvider: true,
+			Workspace:              &lsp.WorkspaceOptions{FileOperations: map[string]lsp.FileOperationRegistration{"willRename": files, "didRename": files}},
 			RenameProvider:         &lsp.RenameOptions{PrepareProvider: true},
 			ImplementationProvider: true,
 			CodeActionProvider:     &lsp.CodeActionOptions{ResolveProvider: true, CodeActionKinds: []string{"quickfix", "refactor.extract", "refactor.rewrite", "source.organizeImports", "source.fixAll.phplsp"}},
@@ -226,12 +254,15 @@ func (s *Server) onInitialize(msg lsp.IncomingMessage) {
 			CodeLensProvider:          &lsp.CodeLensOptions{ResolveProvider: true},
 			CallHierarchyProvider:     true,
 			TypeHierarchyProvider:     true,
-			SemanticTokensProvider:    &lsp.SemanticTokensOptions{Full: true, Legend: lsp.SemanticTokensLegend{TokenTypes: analysis.EditorTokenTypes, TokenModifiers: []string{}}},
+			SemanticTokensProvider:    &lsp.SemanticTokensOptions{Full: lsp.SemanticFullOptions{Delta: true}, Legend: lsp.SemanticTokensLegend{TokenTypes: analysis.EditorTokenTypes, TokenModifiers: analysis.EditorTokenModifiers}},
 		},
 		ServerInfo: &lsp.ServerInfo{
 			Name:    ServerName,
 			Version: ServerVersion,
 		},
+	}
+	if s.pullDiagnostics {
+		result.Capabilities.DiagnosticProvider = &lsp.DiagnosticOptions{InterFileDependencies: true, WorkspaceDiagnostics: s.cfg.WorkspaceDiagnostics}
 	}
 	if err := s.transport.SendResult(msg.ID, result); err != nil {
 		s.logger.Printf("send initialize result error: %v", err)
@@ -290,6 +321,9 @@ func (s *Server) onDidClose(msg lsp.IncomingMessage) {
 	}
 	s.edits.Add(1)
 	s.docs.Close(params.TextDocument.URI)
+	s.tokensMu.Lock()
+	delete(s.lastTokens, document.NormalizeURI(params.TextDocument.URI))
+	s.tokensMu.Unlock()
 	// Revert index entry back to on-disk state so closed workspace files remain searchable.
 	s.trackChange(params.TextDocument.URI, func() { s.idx.ReloadFile(params.TextDocument.URI) })
 	s.publishDiagnostics(nil, lsp.PublishDiagnosticsParams{
@@ -472,7 +506,7 @@ func (s *Server) syncIndexAndDiagnostics(uri string) {
 	if s.docs.WithDocument(uri, func(v document.View) {
 		s.edits.Add(1)
 		s.idx.UpdateDocument(v)
-		if len(v.Src) > 16*1024 {
+		if s.pullDiagnostics || len(v.Src) > 16*1024 {
 			s.scheduleDiagnostics(v.URI, v.Version, v.Lines)
 			return
 		}
@@ -540,6 +574,20 @@ func (s *Server) sendDiagnostics(payload lsp.PublishDiagnosticsParams) {
 		} else {
 			delete(s.workspace.published, key)
 		}
+	}
+	if s.pullDiagnostics {
+		if s.cfg.WorkspaceDiagnostics {
+			uri := document.NormalizeURI(payload.URI)
+			if len(payload.Diagnostics) == 0 && payload.Version == nil {
+				delete(s.workspace.reports, uri)
+			} else {
+				if s.workspace.reports == nil {
+					s.workspace.reports = map[string]diagnosticMetadata{}
+				}
+				s.workspace.reports[uri] = diagnosticMetadata{id: diagnosticID(payload.Diagnostics), version: payload.Version}
+			}
+		}
+		return
 	}
 	if err := s.transport.SendNotification("textDocument/publishDiagnostics", payload); err != nil {
 		s.logger.Printf("publishDiagnostics error: %v", err)

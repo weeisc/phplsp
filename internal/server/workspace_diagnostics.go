@@ -22,6 +22,7 @@ import (
 // Interactive edits invalidate only the relevant files, never the whole scan.
 type workspaceChecks struct {
 	published    map[string][]lsp.Diagnostic
+	reports      map[string]diagnosticMetadata
 	tickets      map[string]uint64
 	dirty, names map[string]bool
 	last         time.Time
@@ -157,23 +158,35 @@ func (s *Server) recheck() {
 	}
 }
 
+func (s *Server) diskDiagnostics(docs *document.Manager, uri string) ([]lsp.Diagnostic, bool) {
+	path, ok := config.URIToPath(uri)
+	if !ok {
+		return nil, false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 2*1024*1024 {
+		return nil, true
+	}
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	docs.Open(uri, 0, string(src))
+	defer docs.Close(uri)
+	var ds []lsp.Diagnostic
+	docs.WithDocument(uri, func(v document.View) { ds = s.diagnostics(v).Diagnostics })
+	return ds, true
+}
+
 func (s *Server) checkDisk(docs *document.Manager, uri string, ticket uint64, ds []lsp.Diagnostic, cached bool) {
 	if s.docs.IsOpen(uri) {
 		return
 	}
 	if !cached {
-		path, ok := config.URIToPath(uri)
+		var ok bool
+		ds, ok = s.diskDiagnostics(docs, uri)
 		if !ok {
 			return
-		}
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() <= 2*1024*1024 {
-			src, err := os.ReadFile(path)
-			if err != nil {
-				return
-			}
-			docs.Open(uri, 0, string(src))
-			docs.WithDocument(uri, func(v document.View) { ds = s.diagnostics(v).Diagnostics })
-			docs.Close(uri)
 		}
 	}
 	s.diagnosticsMu.Lock()
