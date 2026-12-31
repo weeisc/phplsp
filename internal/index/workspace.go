@@ -1,6 +1,7 @@
 package index
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"hash/crc32"
@@ -32,8 +33,7 @@ func identifierNames(src []byte) []uint32 {
 	for i := 0; i < len(src); {
 		start := i
 		for i < len(src) {
-			b := src[i]
-			if !(b == '_' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b >= 128) {
+			if !identifierByte(src[i]) {
 				break
 			}
 			i++
@@ -48,6 +48,45 @@ func identifierNames(src []byte) []uint32 {
 		i++
 	}
 	return names
+}
+
+// Method declarations account for most hits on names like handle(). Keep
+// only possible member uses for the cheap filter. A comment between an
+// operator and a name falls back to the full identifier list for this file.
+func memberNames(src []byte, all []uint32) []uint32 {
+	seen := make(map[uint32]bool)
+	var names []uint32
+	for len(src) > 1 {
+		i := bytes.IndexAny(src[1:], ":>")
+		if i < 0 {
+			break
+		}
+		op := string(src[i : i+2])
+		src = src[i+1:]
+		if op != "->" && op != "::" {
+			continue
+		}
+		rest := bytes.TrimLeft(src[1:], " \t\r\n\v\f")
+		if len(rest) > 0 && (rest[0] == '/' || rest[0] == '#') {
+			return all
+		}
+		end := 0
+		for end < len(rest) && identifierByte(rest[end]) {
+			end++
+		}
+		if end > 0 {
+			key := nameKey(string(rest[:end]))
+			if !seen[key] {
+				seen[key] = true
+				names = append(names, key)
+			}
+		}
+	}
+	return names
+}
+
+func identifierByte(b byte) bool {
+	return b == '_' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b >= 128
 }
 
 func (idx *Index) diskRevision(key string) (uint64, bool) {

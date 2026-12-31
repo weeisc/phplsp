@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ type Symbol struct {
 	Container        string
 	Kind             lsp.SymbolKind
 	Detail           string
+	Initializer      string // Short source expression for declaration hovers.
 	Doc              string
 	URI              string
 	Range            lsp.Range
@@ -80,6 +82,7 @@ type TypeSymbol struct {
 	Incomplete        bool
 	IsEnum            bool
 	IsBackedEnum      bool
+	EnumBacking       string
 	ModelFields       map[string]*Symbol
 	Relations         map[string]string
 	Accessor          string
@@ -97,15 +100,16 @@ type TypeSymbol struct {
 }
 
 type fileSymbols struct {
-	Types     []*TypeSymbol
-	Functions []*Symbol
-	Consts    []*Symbol
-	Names     []uint32
-	Bootstrap map[string]string
-	Calls     map[string][][]argumentHint
-	Options   map[string][]callbackUse
-	live      bool
-	digest    [32]byte
+	Types       []*TypeSymbol
+	Functions   []*Symbol
+	Consts      []*Symbol
+	Names       []uint32
+	MemberNames []uint32
+	Bootstrap   map[string]string
+	Calls       map[string][][]argumentHint
+	Options     map[string][]callbackUse
+	live        bool
+	digest      [32]byte
 }
 
 // Index is a thread-safe workspace symbol table backed by tree-sitter-php.
@@ -385,7 +389,11 @@ func (idx *Index) bindSymbolsLocked(fsyms *fileSymbols) {
 		idx.typesByFQN[strings.ToLower(ts.FQN)] = ts
 	}
 	for _, fn := range fsyms.Functions {
-		idx.funcsByFQN[strings.ToLower(fn.FQN)] = fn
+		key := strings.ToLower(fn.FQN)
+		if existing := idx.funcsByFQN[key]; existing != nil && existing.IsBuiltin {
+			continue
+		}
+		idx.funcsByFQN[key] = fn
 	}
 	for _, cn := range fsyms.Consts {
 		idx.constsByFQN[cn.FQN] = cn
@@ -859,6 +867,19 @@ func (idx *Index) ReferenceCandidates(name string) []string {
 	return out
 }
 
+func (idx *Index) MemberCandidates(name string) []string {
+	key := nameKey(name)
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	var out []string
+	for uri := range idx.byName[key] {
+		if file := idx.files[uri]; file != nil && slices.Contains(file.MemberNames, key) {
+			out = append(out, uri)
+		}
+	}
+	return out
+}
+
 func (idx *Index) tryLoadPSR4(fqn string) bool {
 	return idx.visitClassPaths(fqn, idx.loadFileByPath)
 }
@@ -929,6 +950,7 @@ func (idx *Index) loadFileByPath(full string) bool {
 
 func extractFileSymbols(uri string, src []byte, lines *document.LineIndex, root *tree_sitter.Node, enc document.Encoding) *fileSymbols {
 	out := &fileSymbols{Names: identifierNames(src)}
+	out.MemberNames = memberNames(src, out.Names)
 	sc := NewFileScope()
 	extractScopeDecls(root, uri, src, lines, enc, sc, out)
 	if !strings.Contains(uri, "/vendor/") {
@@ -972,6 +994,12 @@ func extractScopeDecls(n *tree_sitter.Node, uri string, src []byte, lines *docum
 			if ts := extractTypeSymbol(c, uri, src, lines, enc, sc); ts != nil {
 				out.Types = append(out.Types, ts)
 			}
+		case "if_statement":
+			if helper := guardedFunction(c, src, sc); helper != nil {
+				if fn := extractFuncSymbol(helper, uri, src, lines, enc, sc); fn != nil {
+					out.Functions = append(out.Functions, fn)
+				}
+			}
 		case "function_definition":
 			if fn := extractFuncSymbol(c, uri, src, lines, enc, sc); fn != nil {
 				out.Functions = append(out.Functions, fn)
@@ -991,6 +1019,7 @@ func extractScopeDecls(n *tree_sitter.Node, uri string, src []byte, lines *docum
 					Container:      sc.Namespace,
 					Kind:           lsp.SymbolConstant,
 					Detail:         "const " + name,
+					Initializer:    InitializerPreview(elem.NamedChild(1), src),
 					Doc:            PrecedingPHPDoc(c, src),
 					URI:            uri,
 					Range:          lines.RangeFromNode(elem, enc),
@@ -999,6 +1028,52 @@ func extractScopeDecls(n *tree_sitter.Node, uri string, src []byte, lines *docum
 			}
 		}
 	}
+}
+
+// Only index a fallback helper when the name in the negative guard
+// agrees with the declaration. Other conditional functions may not exist.
+func guardedFunction(n *tree_sitter.Node, src []byte, sc *FileScope) *tree_sitter.Node {
+	cond, body := n.ChildByFieldName("condition"), n.ChildByFieldName("body")
+	if cond == nil || body == nil || cond.NamedChildCount() != 1 {
+		return nil
+	}
+	neg := cond.NamedChild(0)
+	if neg.Kind() != "unary_op_expression" || neg.Child(0).Kind() != "!" || neg.NamedChildCount() != 1 {
+		return nil
+	}
+	call := neg.NamedChild(0)
+	fn := call.ChildByFieldName("function")
+	if call.Kind() != "function_call_expression" || fn == nil || !strings.EqualFold(strings.TrimPrefix(fn.Utf8Text(src), "\\"), "function_exists") {
+		return nil
+	}
+	guard := strings.TrimPrefix(ArgumentKey(call, 0, src, sc), "\\")
+	for i := uint(0); i < body.NamedChildCount(); i++ {
+		decl := body.NamedChild(i)
+		if decl.Kind() != "function_definition" {
+			continue
+		}
+		if name := decl.ChildByFieldName("name"); name != nil && strings.EqualFold(guard, qualify(sc.Namespace, name.Utf8Text(src))) {
+			return decl
+		}
+	}
+	return nil
+}
+
+// InitializerPreview bounds the display text without evaluating the expression.
+func InitializerPreview(value *tree_sitter.Node, src []byte) string {
+	if value == nil || value.Kind() == "comment" || value.IsMissing() {
+		return ""
+	}
+	if value.EndByte()-value.StartByte() <= 100 {
+		raw := value.Utf8Text(src)
+		if !strings.ContainsAny(raw, "\r\n") && !strings.Contains(raw, "```") {
+			return raw
+		}
+	}
+	if value.Kind() == "array_creation_expression" {
+		return "[…]"
+	}
+	return "…"
 }
 
 func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *document.LineIndex, enc document.Encoding, sc *FileScope) *TypeSymbol {
@@ -1029,6 +1104,7 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 			FQN:            fqn,
 			Container:      sc.Namespace,
 			Kind:           kind,
+			IsFinal:        hasChildKind(n, "final_modifier"),
 			IsAbstract:     hasChildKind(n, "abstract_modifier") || kind == lsp.SymbolInterface,
 			Detail:         kw + " " + fqn,
 			Doc:            PrecedingPHPDoc(n, src),
@@ -1056,6 +1132,7 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 		case "primitive_type":
 			if ts.IsEnum {
 				ts.IsBackedEnum = true
+				ts.EnumBacking = c.Utf8Text(src)
 			}
 		case "base_clause":
 			for j := uint(0); j < c.NamedChildCount(); j++ {
@@ -1213,6 +1290,7 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 							ObjectType:     sc.DeclaredType(p, src, doc, "@param", rawName),
 							NativeType:     sc.NativeType(p.ChildByFieldName("type"), src),
 							IsPromoted:     true,
+							Initializer:    InitializerPreview(p.ChildByFieldName("default_value"), src),
 							Name:           rawName,
 							FQN:            fqn + "::" + rawName,
 							Container:      fqn,
@@ -1253,6 +1331,7 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 				}
 				ts.Properties[clean] = &Symbol{
 					ClassString:    classString,
+					Initializer:    InitializerPreview(pe.ChildByFieldName("default_value"), src),
 					NativeType:     sc.NativeType(m.ChildByFieldName("type"), src),
 					ObjectType:     sc.DeclaredType(m, src, doc, "@var", ""),
 					Name:           rawName,
@@ -1285,6 +1364,8 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 				ts.Constants[cName] = &Symbol{
 					Name:           cName,
 					LiteralKey:     constantKey(ce.NamedChild(1), src),
+					Initializer:    InitializerPreview(ce.NamedChild(1), src),
+					IsFinal:        hasChildKind(m, "final_modifier"),
 					FQN:            fqn + "::" + cName,
 					HasDeprecated:  sc.HasAttribute(m, src, "Deprecated"),
 					Container:      fqn,

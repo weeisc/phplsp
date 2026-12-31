@@ -24,7 +24,7 @@ func workspaceCachePath(dir, root string, enc document.Encoding) string {
 	if dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, fmt.Sprintf("v22-%x-%s.gob", sha256.Sum256([]byte(root)), enc))
+	return filepath.Join(dir, fmt.Sprintf("v23-%x-%s.gob", sha256.Sum256([]byte(root)), enc))
 }
 
 func loadCache(ctx context.Context, path string) map[string]cacheEntry {

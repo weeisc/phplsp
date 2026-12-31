@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
@@ -77,6 +78,10 @@ func collectReferences(ctx context.Context, v document.View, idx *index.Index, p
 	declURI := document.NormalizeURI(sym.URI)
 	seen := make(map[string]bool)
 
+	var methodName *regexp.Regexp
+	if sym.Kind == lsp.SymbolMethod && rename == nil {
+		methodName, _ = regexp.Compile("(?i)" + regexp.QuoteMeta(targetName))
+	}
 	scanView := func(fv document.View) {
 		aliases := make(map[string]bool)
 		var walk func(n *tree_sitter.Node)
@@ -134,6 +139,20 @@ func collectReferences(ctx context.Context, v document.View, idx *index.Index, p
 				}
 			}
 		}
+		// Probe the syntax tree only at candidate spellings. A method name
+		// is not changed by importing an alias for its declaring class.
+		if methodName != nil {
+			for _, hit := range methodName.FindAllIndex(fv.Src, -1) {
+				if ctx.Err() != nil {
+					return
+				}
+				n := fv.Root.NamedDescendantForByteRange(uint(hit[0]), uint(hit[1]))
+				if n != nil && n.Kind() == "name" && int(n.StartByte()) == hit[0] && int(n.EndByte()) == hit[1] {
+					walk(n)
+				}
+			}
+			return
+		}
 		walk(fv.Root)
 	}
 
@@ -141,7 +160,11 @@ func collectReferences(ctx context.Context, v document.View, idx *index.Index, p
 	current := document.NormalizeURI(v.URI)
 	uriSet := make(map[string]string)
 	uriSet[current] = v.URI
-	for _, u := range idx.ReferenceCandidates(targetName) {
+	candidates := idx.ReferenceCandidates
+	if methodName != nil {
+		candidates = idx.MemberCandidates
+	}
+	for _, u := range candidates(targetName) {
 		if ctx.Err() != nil {
 			return nil
 		}

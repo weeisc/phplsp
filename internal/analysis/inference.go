@@ -265,6 +265,11 @@ func (r *typeResolver) expression(expr *tree_sitter.Node, depth int) string {
 		}
 		if expr.ChildByFieldName("arguments") != nil {
 			method := name.Utf8Text(r.src)
+			if strings.EqualFold(receiver, "Illuminate\\Support\\Facades\\Bus") && strings.EqualFold(method, "dispatched") {
+				if job := index.ClassLiteral(argumentValue(expr, 0, "$command", r.src), r.src, r.scope); job != "" {
+					return index.SupportCollection + "<" + job + ">"
+				}
+			}
 			if (receiver == index.ContainerClass || receiver == "Illuminate\\Foundation\\Application" || receiver == "Illuminate\\Container\\Container" || receiver == "Illuminate\\Support\\Facades\\App") && (method == "make" || method == "makeWith" || method == "get") {
 				if key := index.ArgumentKey(expr, 0, r.src, r.scope); key != "" {
 					return r.idx.BoundType(key)
@@ -648,6 +653,17 @@ func (r *typeResolver) lookupVariable(node *tree_sitter.Node, depth int) (typ st
 				continue
 			}
 			assign := prev.NamedChild(0)
+			if assign != nil && assign.Kind() == "scoped_call_expression" {
+				if method := assign.ChildByFieldName("name"); method != nil && strings.EqualFold(method.Utf8Text(r.src), "assertInstanceOf") {
+					scope := assign.ChildByFieldName("scope")
+					actual := argumentValue(assign, 1, "$actual", r.src)
+					if scope != nil && strings.EqualFold(scope.Utf8Text(r.src), "self") && actual != nil && actual.Utf8Text(r.src) == name && r.knownSubtype(r.class, "PHPUnit\\Framework\\TestCase", 0) {
+						if target := index.ClassLiteral(argumentValue(assign, 0, "$expected", r.src), r.src, r.scope); target != "" {
+							return target
+						}
+					}
+				}
+			}
 			if assign != nil && assign.Kind() == "binary_expression" && emptyCheck(assign.ChildByFieldName("left"), name, r.src) {
 				if op := assign.ChildByFieldName("operator"); op != nil && op.Kind() == "&&" && staticLocal(prev, name, r.src) {
 					assign = assign.ChildByFieldName("right")
@@ -875,6 +891,13 @@ func (r *typeResolver) assignmentType(assign *tree_sitter.Node, name string, dep
 	if display != nil {
 		r.display = display
 		r.displayCall = 0
+	}
+	if typ == "" && display != nil && right.Kind() == "binary_expression" {
+		op := right.ChildByFieldName("operator")
+		left := right.ChildByFieldName("left")
+		if op != nil && op.Kind() == "+" && left != nil && left.Kind() == "array_creation_expression" {
+			return "array"
+		}
 	}
 	if typ == "" && display != nil {
 		typ = strings.TrimPrefix(r.display.valueType(right, newLocals(nil), 0), "\\")

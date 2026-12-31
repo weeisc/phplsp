@@ -430,11 +430,11 @@ func resolveStaticTargetClass(tok string, sc *index.FileScope, enclosingClass st
 	if tok == "" {
 		return ""
 	}
-	tok = strings.ToLower(tok)
-	if base, ok := strings.CutPrefix(enclosingClass, index.AnonymousScope); ok && (tok == "parent" || tok == "self" || tok == "static") {
+	keyword := strings.ToLower(tok)
+	if base, ok := strings.CutPrefix(enclosingClass, index.AnonymousScope); ok && (keyword == "parent" || keyword == "self" || keyword == "static") {
 		return base
 	}
-	switch tok {
+	switch keyword {
 	case "self", "static":
 		return idx.TraitReceiver(enclosingClass)
 	case "parent":

@@ -13,6 +13,8 @@ import (
 
 // Keep display-only PHPDoc types separate from the indexed PHP declaration.
 type symbolHelp struct {
+	traits                         string
+	properties, methods, variables []string
 	detail, summary, result        string
 	params, returns, throws, other []string
 	paramDocs                      map[string]string
@@ -62,6 +64,26 @@ func describeSymbol(s *index.Symbol) symbolHelp {
 		}
 		tag, body := fields[0], strings.Join(fields[1:], " ")
 		switch tag {
+		case "@var":
+			h.variables = append(h.variables, codeLabel(body))
+		case "@property", "@property-read", "@property-write":
+			if m := docParameter.FindStringSubmatch(body); m != nil {
+				if s.Kind == lsp.SymbolProperty {
+					h.summary = m[3]
+					break
+				}
+				label := codeLabel(m[1]) + " " + codeLabel(m[2])
+				if tag != "@property" {
+					label += " (" + strings.TrimPrefix(tag, "@property-") + ")"
+				}
+				h.properties = append(h.properties, strings.TrimSpace(label+" "+m[3]))
+			} else {
+				h.properties = append(h.properties, codeLabel(body))
+			}
+		case "@method":
+			if s.Kind != lsp.SymbolMethod {
+				h.methods = append(h.methods, codeLabel(body))
+			}
 		case "@param":
 			if m := docParameter.FindStringSubmatch(body); m != nil {
 				name := strings.TrimLeft(m[2], "&.$")
@@ -113,6 +135,12 @@ func (h symbolHelp) documentation(showParams bool) *lsp.MarkupContent {
 		}
 		parts = append(parts, "**"+title+"**\n\n- "+strings.Join(rows, "\n- "))
 	}
+	if h.traits != "" {
+		parts = append(parts, "**Traits**  "+codeLabel(h.traits))
+	}
+	group("Type", h.variables)
+	group("Properties", h.properties)
+	group("Methods", h.methods)
 	if showParams {
 		group("Parameters", h.params)
 	}

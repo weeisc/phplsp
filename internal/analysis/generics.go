@@ -218,6 +218,11 @@ func (r *typeResolver) bindCall(b typeBindings, sym *index.Symbol, call *tree_si
 
 func (r *typeResolver) specializedResult(sym *index.Symbol, receiver string, call *tree_sitter.Node, depth int) string {
 	result := r.callResult(sym, receiver, call, depth)
+	if result == "" && sym != nil && r.displayCall == call.Id() && sym.NativeType == "" {
+		if raw := index.DocType(sym.Doc, "@return", ""); index.ValueAtom(raw) {
+			return raw
+		}
+	}
 	if result != "" && sym != nil && r.displayCall == call.Id() && !strings.HasSuffix(result, "|null") {
 		raw := index.DocType(sym.Doc, "@return", "")
 		if strings.Contains(sym.NativeType, "|null") || strings.HasPrefix(sym.NativeType, "null|") || strings.HasPrefix(raw, "?") || strings.HasSuffix(raw, "|null") || strings.HasPrefix(raw, "null|") {

@@ -167,7 +167,7 @@ var queryCalls = append(fluentCalls, "get", "first", "find", "pluck", "getConnec
 var connectionCalls = []string{"transaction", "transactionLevel", "beginTransaction", "commit", "rollBack", "select", "update", "insert", "delete", "table"}
 var builderCalls = append(slices.Clone(queryCalls), "getModel", "with", "findOrFail", "firstOrFail", "create", "firstOrCreate", "firstOrNew", "updateOrCreate", "toBase")
 var modelCalls = append(slices.Clone(builderCalls), "query", "all")
-var collectionCalls = []string{"map", "flatMap", "groupBy", "reject", "firstWhere", "where", "sortByDesc", "take", "skip", "reverse", "get", "keys", "chunk", "each", "first", "last", "find", "filter", "values", "unique", "sortBy", "keyBy", "pluck", "toArray", "all", "count", "isEmpty", "isNotEmpty"}
+var collectionCalls = []string{"map", "flatMap", "groupBy", "reject", "firstWhere", "where", "sortByDesc", "take", "skip", "reverse", "get", "keys", "chunk", "each", "first", "last", "sole", "find", "filter", "values", "unique", "sortBy", "keyBy", "pluck", "toArray", "all", "count", "isEmpty", "isNotEmpty"}
 
 func isFluent(key string) bool {
 	return slices.ContainsFunc(fluentCalls, func(name string) bool { return strings.EqualFold(key, name) })
@@ -218,7 +218,7 @@ func (idx *Index) LaravelResult(receiver, name string) string {
 		return ""
 	case collection, SupportCollection:
 		switch key {
-		case "first", "last", "find", "get", "firstwhere":
+		case "first", "last", "sole", "find", "get", "firstwhere":
 			return element
 		case "filter", "values", "unique", "sortby", "keyby", "reject", "where", "wherenull", "wherenotnull", "wherein", "wherenotin", "sortbydesc", "take", "skip", "reverse", "slice", "shuffle", "sort", "sortdesc", "except", "only":
 			return receiver

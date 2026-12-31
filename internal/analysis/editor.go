@@ -57,8 +57,15 @@ func ResolveLens(ctx context.Context, lens lsp.CodeLens, v document.View, idx *i
 		locations = Implementations(ctx, v, idx, pos)
 		title = fmt.Sprintf("%d 个实现", len(locations))
 	case "references":
-		if len(idx.ReferenceCandidates(sym.Name)) <= 64 {
-			budget, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		candidates := idx.ReferenceCandidates
+		limit := 300 * time.Millisecond
+		if sym.Kind == lsp.SymbolMethod {
+			// Resolving receivers may load dependencies during a cold start.
+			limit = 600 * time.Millisecond
+			candidates = idx.MemberCandidates
+		}
+		if len(candidates(sym.Name)) <= 64 {
+			budget, cancel := context.WithTimeout(ctx, limit)
 			defer cancel()
 			matches := ReferencesContext(budget, v, idx, pos, false, open)
 			if budget.Err() == nil {

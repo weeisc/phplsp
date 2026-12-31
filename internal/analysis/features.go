@@ -27,35 +27,22 @@ func Definition(v document.View, idx *index.Index, pos lsp.Position) []lsp.Locat
 
 // Hover returns a Markdown hover card for the symbol under pos.
 func Hover(v document.View, idx *index.Index, pos lsp.Position) *lsp.Hover {
-	sym, _ := resolveAtPosition(v, idx, pos)
+	if v.Root == nil || idx == nil {
+		return nil
+	}
+	sym, local := resolveAtPosition(v, idx, pos)
+	node := nodeAtOffset(v.Root, uint(v.Lines.OffsetFromPosition(pos, v.Encoding)))
+	role := ""
 	if sym == nil {
-		if v.Root == nil || idx == nil {
+		sym, role = localHover(v, idx, node, local)
+		if sym == nil {
 			return nil
 		}
-		off := uint(v.Lines.OffsetFromPosition(pos, v.Encoding))
-		variable := findAncestorKind(nodeAtOffset(v.Root, off), "variable_name")
-		typ := variableType(v, idx, variable)
-		if typ == "" {
-			return nil
-		}
-		sym = &index.Symbol{Detail: typ + " " + variable.Utf8Text(v.Src)}
 	}
 	var b strings.Builder
 	help := describeSymbol(sym)
-	node := nodeAtOffset(v.Root, uint(v.Lines.OffsetFromPosition(pos, v.Encoding)))
-	if sym.Container != "" {
-		owner := sym.Container[strings.LastIndex(sym.Container, "\\")+1:]
-		if sym.Kind == lsp.SymbolMethod && node != nil && node.Parent() != nil && node.Parent().Kind() == "scoped_call_expression" {
-			if scope := node.Parent().ChildByFieldName("scope"); scope != nil && scope.Kind() == "name" {
-				name := scope.Utf8Text(v.Src)
-				if !strings.EqualFold(name, owner) {
-					owner = name + " → " + owner
-				}
-			}
-		}
-		b.WriteString("**" + owner + "** · ")
-	}
-	b.WriteString("*phplsp*\n\n```php\n")
+	b.WriteString(help.hoverHeading(sym, idx, v, node, role))
+	b.WriteString("\n\n```php\n")
 	b.WriteString(help.hoverSignature(sym, idx))
 	b.WriteString("\n```")
 	if sym.Generic != nil {
