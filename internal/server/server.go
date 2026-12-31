@@ -20,7 +20,7 @@ import (
 
 const (
 	ServerName    = "phplsp"
-	ServerVersion = "0.15.0"
+	ServerVersion = "0.16.0"
 )
 
 // Server coordinates LSP lifecycle, document sync, workspace index, diagnostics, and requests.
@@ -159,6 +159,8 @@ func (s *Server) handleMessage(msg lsp.IncomingMessage) bool {
 		s.onRefactor(msg)
 	case "textDocument/documentSymbol":
 		s.onDocumentSymbol(msg)
+	case "textDocument/formatting", "textDocument/rangeFormatting", "textDocument/onTypeFormatting":
+		s.onFormatting(msg)
 	case "textDocument/diagnostic", "workspace/diagnostic":
 		s.onDiagnosticRequest(msg)
 	case "workspace/willRenameFiles", "workspace/didRenameFiles":
@@ -223,6 +225,10 @@ func (s *Server) onInitialize(msg lsp.IncomingMessage) {
 
 	result := lsp.InitializeResult{
 		Capabilities: lsp.ServerCapabilities{
+			DocumentFormattingProvider:       true,
+			DocumentRangeFormattingProvider:  true,
+			DocumentOnTypeFormattingProvider: &lsp.OnTypeFormattingOptions{FirstTriggerCharacter: ";", MoreTriggerCharacter: []string{"}", "\n"}},
+
 			DeclarationProvider:    true,
 			TypeDefinitionProvider: true,
 			FoldingRangeProvider:   true,

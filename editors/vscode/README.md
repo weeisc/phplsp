@@ -31,6 +31,21 @@
 - 识别常见的 Laravel 路由、Eloquent 属性与关联、Facade 静态调用和容器解析。运行时动态注册的成员可能无法静态解析。
 - 编辑后复查当前文件和关联文件，关闭未保存文档后恢复磁盘内容。后台扫描不会直接修改项目。
 
+## PHP 格式化
+
+按 Shift+Alt+F 格式化文档，选中代码后按 Ctrl+K 再按 Ctrl+F 格式化选区。若有多个格式化工具，可在“使用…格式化文档”中选择 phplsp。缩进跟随编辑器的 Tab 和空格设置。
+
+要在输入分号、右花括号或换行时调整当前行，可将以下设置合并到已有的 [php] 配置中。扩展不会自动开启输入或保存时格式化。
+
+```json
+{
+  "[php]": {
+    "editor.defaultFormatter": "phplsp.phplsp-client",
+    "editor.formatOnType": true
+  }
+}
+```
+
 ## 常用命令
 
 | 命令 | 用途 |

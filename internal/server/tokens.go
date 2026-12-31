@@ -11,6 +11,7 @@ import (
 
 type tokenSnapshot struct {
 	lsp.SemanticTokens
+	blocks   analysis.TokenCache
 	lines    *document.LineIndex
 	revision uint64
 }
@@ -34,7 +35,7 @@ func (s *Server) tokens(ctx context.Context, v document.View, previous string) a
 		}
 		return cached.SemanticTokens
 	}
-	next := analysis.DocumentTokens(ctx, v, s.idx, s.phpTokens)
+	next, blocks := analysis.IncrementalTokens(ctx, v, s.idx, s.phpTokens, cached.blocks)
 	if v.Root == nil || ctx.Err() != nil {
 		return next
 	}
@@ -49,7 +50,7 @@ func (s *Server) tokens(ctx context.Context, v document.View, previous string) a
 	if s.lastTokens == nil {
 		s.lastTokens = map[string]tokenSnapshot{}
 	}
-	s.lastTokens[key] = tokenSnapshot{next, v.Lines, revision}
+	s.lastTokens[key] = tokenSnapshot{next, blocks, v.Lines, revision}
 	if previous == "" || previous != prior.ResultID {
 		return next
 	}

@@ -129,7 +129,24 @@ type CodeActionOptions struct {
 	CodeActionKinds []string `json:"codeActionKinds"`
 }
 
+type FormattingOptions struct {
+	TabSize                int  `json:"tabSize"`
+	InsertSpaces           bool `json:"insertSpaces"`
+	TrimTrailingWhitespace bool `json:"trimTrailingWhitespace,omitempty"`
+	InsertFinalNewline     bool `json:"insertFinalNewline,omitempty"`
+	TrimFinalNewlines      bool `json:"trimFinalNewlines,omitempty"`
+}
+
+type OnTypeFormattingOptions struct {
+	FirstTriggerCharacter string   `json:"firstTriggerCharacter"`
+	MoreTriggerCharacter  []string `json:"moreTriggerCharacter"`
+}
+
 type ServerCapabilities struct {
+	DocumentFormattingProvider       bool                     `json:"documentFormattingProvider,omitempty"`
+	DocumentRangeFormattingProvider  bool                     `json:"documentRangeFormattingProvider,omitempty"`
+	DocumentOnTypeFormattingProvider *OnTypeFormattingOptions `json:"documentOnTypeFormattingProvider,omitempty"`
+
 	DeclarationProvider       bool                     `json:"declarationProvider,omitempty"`
 	TypeDefinitionProvider    bool                     `json:"typeDefinitionProvider,omitempty"`
 	SelectionRangeProvider    bool                     `json:"selectionRangeProvider,omitempty"`

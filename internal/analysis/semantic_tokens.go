@@ -3,7 +3,9 @@ package analysis
 import (
 	"bytes"
 	"context"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -54,20 +56,83 @@ func SemanticTokens(ctx context.Context, v document.View, idx *index.Index) lsp.
 }
 
 func DocumentTokens(ctx context.Context, v document.View, idx *index.Index, php bool) lsp.SemanticTokens {
+	out, _ := collectTokens(ctx, v, idx, php, TokenCache{}, false)
+	return out
+}
+
+// Each reusable syntax unit owns relative byte offsets, never AST pointers.
+// Equal text at a different offset can be reused after edits above the unit.
+type tokenKey struct{ kind, text string }
+type tokenBlock struct {
+	spans   []tokenSpan
+	params  map[string]bool
+	imports map[string]string
+}
+type TokenCache struct {
+	blocks map[tokenKey]tokenBlock
+	reused int
+}
+
+func IncrementalTokens(ctx context.Context, v document.View, idx *index.Index, php bool, prior TokenCache) (lsp.SemanticTokens, TokenCache) {
+	return collectTokens(ctx, v, idx, php, prior, php && len(v.Src) >= 16*1024)
+}
+
+func collectTokens(ctx context.Context, v document.View, idx *index.Index, php bool, prior TokenCache, incremental bool) (lsp.SemanticTokens, TokenCache) {
+	var next TokenCache
+	if incremental {
+		next.blocks = make(map[tokenKey]tokenBlock)
+	}
 	out := lsp.SemanticTokens{Data: []uint32{}}
 	if v.Root == nil {
-		return out
+		return out, next
 	}
 	var spans []tokenSpan
 	// Calls in the same namespace share imports until the next use clause.
 	var scope *index.FileScope
 	var params map[string]bool
-	var walk func(*tree_sitter.Node)
-	walk = func(n *tree_sitter.Node) {
+	var walk func(*tree_sitter.Node, bool)
+	var caching, pattern bool
+	walk = func(n *tree_sitter.Node, statement bool) {
 		if ctx.Err() != nil {
 			return
 		}
 		kind := n.Kind()
+		if incremental && !caching && (kind == "method_declaration" || kind == "function_definition" || statement && strings.HasSuffix(kind, "_statement")) && !n.HasError() {
+			start, end := int(n.StartByte()), int(n.EndByte())
+			if end-start <= 32*1024 {
+				if scope == nil {
+					scope = index.ParseFileScope(v.Root, v.Src, n.StartByte())
+				}
+				key := tokenKey{kind, string(v.Src[start:end])}
+				if cached, ok := prior.blocks[key]; ok && maps.Equal(cached.params, params) && maps.Equal(cached.imports, scope.FunctionImports) {
+					for _, span := range cached.spans {
+						span.start += start
+						span.end += start
+						spans = append(spans, span)
+					}
+					next.blocks[key] = cached
+					next.reused++
+					return
+				}
+				caching, pattern = true, false
+				first := len(spans)
+				inputs, imports := params, scope.FunctionImports
+				defer func() {
+					caching = false
+					// preg_* may use a preceding assignment or a shadowed function
+					// in another file. Always resolve those calls against the live index.
+					if pattern || ctx.Err() != nil {
+						return
+					}
+					local := slices.Clone(spans[first:])
+					for i := range local {
+						local[i].start -= start
+						local[i].end -= start
+					}
+					next.blocks[key] = tokenBlock{local, inputs, imports}
+				}()
+			}
+		}
 		if php {
 			if isCallable(n) {
 				previous := params
@@ -109,6 +174,7 @@ func DocumentTokens(ctx context.Context, v document.View, idx *index.Index, php 
 				}
 				names := scope.ResolveFunctionCandidates(fn.Utf8Text(v.Src))
 				if len(names) > 0 && strings.HasPrefix(strings.ToLower(names[len(names)-1]), "preg_") {
+					pattern = true
 					if sym := idx.FindFunction(names); sym == nil || sym.IsBuiltin {
 						visitPatterns(n, strings.ToLower(names[len(names)-1]), v.Src, func(p *tree_sitter.Node) { regexSpans(v, p, &spans) })
 					}
@@ -116,13 +182,13 @@ func DocumentTokens(ctx context.Context, v document.View, idx *index.Index, php 
 			}
 		}
 		for i := uint(0); i < n.NamedChildCount(); i++ {
-			walk(n.NamedChild(i))
+			walk(n.NamedChild(i), kind == "compound_statement" || kind == "program")
 		}
 		if kind == "namespace_definition" {
 			scope = nil
 		}
 	}
-	walk(v.Root)
+	walk(v.Root, false)
 	// A pattern passed by variable can precede the comment just visited.
 	sort.Slice(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 	var prev, locus lsp.Position
@@ -165,7 +231,7 @@ func DocumentTokens(ctx context.Context, v document.View, idx *index.Index, php 
 		out.Data = append(out.Data, at.Line-prev.Line, delta, locus.Character-at.Character, s.kind, s.modifiers)
 		prev = at
 	}
-	return out
+	return out, next
 }
 
 func regexSpans(v document.View, n *tree_sitter.Node, out *[]tokenSpan) {
