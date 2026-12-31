@@ -34,14 +34,25 @@ func routeCall(arg *tree_sitter.Node, src []byte, sc *index.FileScope) *tree_sit
 	default:
 		return nil
 	}
-	if label := arg.ChildByFieldName("name"); label != nil {
-		if label.Utf8Text(src) == "action" {
-			return call
-		}
+	if action := argumentValue(call, slot, "$action", src); action != nil && action.Parent().Id() == arg.Id() {
+		return call
+	}
+	return nil
+}
+
+// An invokable controller can be the action itself or the value of "uses".
+func routeInvokeArg(value *tree_sitter.Node, src []byte) *tree_sitter.Node {
+	if value == nil {
 		return nil
 	}
-	if a := args.NamedChild(slot); a != nil && a.Id() == arg.Id() {
-		return call
+	arg := value.Parent()
+	if arg != nil && arg.Kind() == "array_element_initializer" && arg.NamedChildCount() == 2 && arg.NamedChild(1).Id() == value.Id() && routeString(arg.NamedChild(0), src) == "uses" {
+		if arr := arg.Parent(); arr != nil && arr.Kind() == "array_creation_expression" {
+			arg = arr.Parent()
+		}
+	}
+	if arg != nil && arg.Kind() == "argument" {
+		return arg
 	}
 	return nil
 }
@@ -117,7 +128,7 @@ func routeGroup(call *tree_sitter.Node, src []byte, sc *index.FileScope) (contro
 			if args == nil || name == nil || args.NamedChildCount() == 0 {
 				break
 			}
-			first := args.NamedChild(0).NamedChild(0)
+			first := argumentValue(link, 0, "", src)
 			set := func(key string, value *tree_sitter.Node) {
 				switch key {
 				case "controller":
@@ -194,10 +205,15 @@ func routeAction(node *tree_sitter.Node, src []byte, sc *index.FileScope, idx *i
 					first = el
 					continue
 				}
-				if el.Id() != arg.Id() || class != "" {
+				if class != "" {
 					return "", ""
 				}
 				class = controllerClass(first.NamedChild(0), src, sc)
+				if first.Id() == arg.Id() {
+					text = "::class"
+				} else if el.Id() != arg.Id() {
+					return "", ""
+				}
 			}
 			if class == "" {
 				return "", ""

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -50,12 +51,46 @@ func identifierNames(src []byte) []uint32 {
 	return names
 }
 
+// Laravel actions may be literal method names or implicit __invoke calls.
+// Only widen the candidate set in files that mention a router. The lookup
+// still verifies the receiver, argument slot and declaration.
+func referenceNames(src []byte) ([]uint32, []uint32) {
+	all := identifierNames(src)
+	routes := slices.Contains(all, nameKey("route")) || slices.Contains(all, nameKey("router")) && bytes.Contains(src, []byte("$router"))
+	if key := nameKey("__invoke"); routes && !slices.Contains(all, key) {
+		all = append(all, key)
+	}
+	return all, memberNames(src, all, routes)
+}
+
 // Method declarations account for most hits on names like handle(). Keep
 // only possible member uses for the cheap filter. A comment between an
 // operator and a name falls back to the full identifier list for this file.
-func memberNames(src []byte, all []uint32) []uint32 {
+func memberNames(src []byte, all []uint32, routes bool) []uint32 {
 	seen := make(map[uint32]bool)
 	var names []uint32
+	add := func(name string) {
+		key := nameKey(name)
+		if !seen[key] {
+			seen[key] = true
+			names = append(names, key)
+		}
+	}
+	if routes {
+		add("__invoke")
+		for end, b := range src {
+			if b != '\'' && b != '"' {
+				continue
+			}
+			start := end
+			for start > 0 && identifierByte(src[start-1]) {
+				start--
+			}
+			if start < end && start > 0 && (src[start-1] == b || src[start-1] == '@') {
+				add(string(src[start:end]))
+			}
+		}
+	}
 	for len(src) > 1 {
 		i := bytes.IndexAny(src[1:], ":>")
 		if i < 0 {
@@ -75,11 +110,7 @@ func memberNames(src []byte, all []uint32) []uint32 {
 			end++
 		}
 		if end > 0 {
-			key := nameKey(string(rest[:end]))
-			if !seen[key] {
-				seen[key] = true
-				names = append(names, key)
-			}
+			add(string(rest[:end]))
 		}
 	}
 	return names

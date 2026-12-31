@@ -949,8 +949,8 @@ func (idx *Index) loadFileByPath(full string) bool {
 }
 
 func extractFileSymbols(uri string, src []byte, lines *document.LineIndex, root *tree_sitter.Node, enc document.Encoding) *fileSymbols {
-	out := &fileSymbols{Names: identifierNames(src)}
-	out.MemberNames = memberNames(src, out.Names)
+	out := &fileSymbols{}
+	out.Names, out.MemberNames = referenceNames(src)
 	sc := NewFileScope()
 	extractScopeDecls(root, uri, src, lines, enc, sc, out)
 	if !strings.Contains(uri, "/vendor/") {

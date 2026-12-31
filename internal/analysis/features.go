@@ -182,7 +182,7 @@ func resolveAtPosition(v document.View, idx *index.Index, pos lsp.Position) (*in
 				if cls := resolveScopeClass(parent.NamedChild(0), v.Src, sc, enclosingClass, idx); cls != "" {
 					name := node.Utf8Text(v.Src)
 					if strings.EqualFold(name, "class") {
-						if routeCall(parent.Parent(), v.Src, sc) != nil {
+						if routeCall(routeInvokeArg(parent, v.Src), v.Src, sc) != nil {
 							if invoke := idx.FindMethod(cls, "__invoke"); invoke != nil && invoke.Visibility == "public" {
 								return invoke, nil
 							}

@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -24,6 +23,35 @@ func References(v document.View, idx *index.Index, pos lsp.Position, includeDecl
 
 func ReferencesContext(ctx context.Context, v document.View, idx *index.Index, pos lsp.Position, includeDecl bool, openBufs map[string][]byte) []lsp.Location {
 	return collectReferences(ctx, v, idx, pos, includeDecl, openBufs, nil)
+}
+
+func referenceDefinitions(sym *index.Symbol) []lsp.Location {
+	if len(sym.Definitions) > 0 {
+		return sym.Definitions
+	}
+	return []lsp.Location{{URI: sym.URI, Range: sym.SelectionRange}}
+}
+
+// A union call can resolve to several distinct declarations. Match any
+// shared declaration, without treating unrelated same-name methods as uses.
+func referencesSymbol(target, resolved *index.Symbol) bool {
+	if resolved == nil || target.Kind != resolved.Kind {
+		return false
+	}
+	if target.FQN == resolved.FQN {
+		return true
+	}
+	if len(target.Definitions) == 0 && len(resolved.Definitions) == 0 {
+		return false
+	}
+	for _, a := range referenceDefinitions(target) {
+		for _, b := range referenceDefinitions(resolved) {
+			if a.URI != "" && a.Range == b.Range && document.NormalizeURI(a.URI) == document.NormalizeURI(b.URI) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func collectReferences(ctx context.Context, v document.View, idx *index.Index, pos lsp.Position, includeDecl bool, openBufs map[string][]byte, rename *renamePlan) []lsp.Location {
@@ -75,15 +103,47 @@ func collectReferences(ctx context.Context, v document.View, idx *index.Index, p
 	case lsp.SymbolConstant:
 		importKind = "const"
 	}
-	declURI := document.NormalizeURI(sym.URI)
-	seen := make(map[string]bool)
-
+	seen := make(map[lsp.Location]bool)
+	add := func(loc lsp.Location) {
+		key := loc
+		key.URI = document.NormalizeURI(loc.URI)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, loc)
+		}
+	}
+	if rename == nil {
+		for _, decl := range referenceDefinitions(sym) {
+			if decl.URI == "" {
+				continue
+			}
+			if includeDecl {
+				add(decl)
+			} else {
+				decl.URI = document.NormalizeURI(decl.URI)
+				seen[decl] = true
+			}
+		}
+	}
 	var methodName *regexp.Regexp
 	if sym.Kind == lsp.SymbolMethod && rename == nil {
 		methodName, _ = regexp.Compile("(?i)" + regexp.QuoteMeta(targetName))
 	}
+	invoke := methodName != nil && strings.EqualFold(targetName, "__invoke")
 	scanView := func(fv document.View) {
+		// Use the same resolver as Go to Definition for literal actions and
+		// PHPDoc. These extra sites must never become automatic rename edits.
+		checkSite := func(start, end int) {
+			rng := fv.Lines.RangeFromBytes(uint(start), uint(end), fv.Encoding)
+			resolved, _ := resolveAtPosition(fv, idx, rng.Start)
+			if referencesSymbol(sym, resolved) {
+				add(lsp.Location{URI: fv.URI, Range: rng})
+			}
+		}
 		aliases := make(map[string]bool)
+		candidate := func(text string) bool {
+			return strings.EqualFold(text, targetName) || aliases[importKey(importKind, text)]
+		}
 		var walk func(n *tree_sitter.Node)
 		walk = func(n *tree_sitter.Node) {
 			if ctx.Err() != nil {
@@ -105,30 +165,63 @@ func collectReferences(ctx context.Context, v document.View, idx *index.Index, p
 					}
 				}
 			}
+			if rename == nil {
+				switch n.Kind() {
+				case "comment":
+					if !strings.HasPrefix(n.Utf8Text(fv.Src), "/*") {
+						return
+					}
+					raw := fv.Src[n.StartByte():n.EndByte()]
+					for _, span := range docName.FindAllIndex(raw, -1) {
+						name := shortSymbol(string(raw[span[0]:span[1]]))
+						if name != "" && candidate(name) {
+							end := int(n.StartByte()) + span[1]
+							checkSite(end-len(name), end)
+						}
+					}
+					return
+				case "string", "encapsed_string":
+					if !invoke && sym.Kind != lsp.SymbolClass {
+						break
+					}
+					literal := routeString(n, fv.Src)
+					if literal == "" {
+						break
+					}
+					if invoke && (!validControllerName(literal) || routeInvokeArg(n, fv.Src) == nil) {
+						return
+					}
+					raw := n.Utf8Text(fv.Src)
+					class, _, _ := strings.Cut(raw[1:len(raw)-1], "@")
+					name := shortSymbol(class)
+					if name != "" && (invoke || candidate(name)) {
+						end := int(n.StartByte()) + 1 + len(class)
+						checkSite(end-len(name), end)
+					}
+					return
+				}
+			}
 			if n.Kind() == "name" {
 				txt := strings.TrimPrefix(n.Utf8Text(fv.Src), "$")
 				alias := len(aliases) > 0 && aliases[importKey(importKind, txt)]
-				if strings.EqualFold(txt, targetName) || alias {
+				parent := n.Parent()
+				implicit := invoke && strings.EqualFold(txt, "class") && parent != nil && parent.Kind() == "class_constant_access_expression" && routeInvokeArg(parent, fv.Src) != nil
+				if strings.EqualFold(txt, targetName) || alias || implicit {
+					if rename == nil && parent != nil && (parent.Kind() == "namespace_name" || parent.Kind() == "namespace_use_clause" && fieldEqual(parent, "alias", n)) {
+						return
+					}
 					p := fv.Lines.PositionFromOffset(int(n.StartByte()), fv.Encoding)
 					resolved, _ := resolveAtPosition(fv, idx, p)
-					matched := resolved != nil && resolved.Kind == sym.Kind && resolved.FQN == sym.FQN
+					matched := referencesSymbol(sym, resolved)
 					if rename != nil {
 						matched = rename.accept(fv, n, resolved, idx, alias)
 					}
 					if matched {
-						if parent := n.Parent(); rename == nil && parent != nil && parent.Kind() == "variable_name" {
+						if rename == nil && parent != nil && parent.Kind() == "variable_name" {
 							n = parent
 						}
 						rng := fv.Lines.RangeFromNode(n, fv.Encoding)
-						isDecl := document.NormalizeURI(fv.URI) == declURI && rng == sym.SelectionRange
-						if isDecl && !includeDecl {
-							return
-						}
-						key := document.NormalizeURI(fv.URI) + ":" + rngKey(rng)
-						if !seen[key] {
-							seen[key] = true
-							out = append(out, lsp.Location{URI: fv.URI, Range: rng})
-						}
+						add(lsp.Location{URI: fv.URI, Range: rng})
 					}
 				}
 				return
@@ -141,13 +234,18 @@ func collectReferences(ctx context.Context, v document.View, idx *index.Index, p
 		}
 		// Probe the syntax tree only at candidate spellings. A method name
 		// is not changed by importing an alias for its declaring class.
-		if methodName != nil {
+		if methodName != nil && !invoke {
 			for _, hit := range methodName.FindAllIndex(fv.Src, -1) {
 				if ctx.Err() != nil {
 					return
 				}
 				n := fv.Root.NamedDescendantForByteRange(uint(hit[0]), uint(hit[1]))
-				if n != nil && n.Kind() == "name" && int(n.StartByte()) == hit[0] && int(n.EndByte()) == hit[1] {
+				if n == nil {
+					continue
+				}
+				if n.Kind() == "comment" || n.Kind() == "string_content" && int(n.EndByte()) == hit[1] {
+					checkSite(hit[0], hit[1])
+				} else if n.Kind() == "name" && int(n.StartByte()) == hit[0] && int(n.EndByte()) == hit[1] {
 					walk(n)
 				}
 			}
@@ -169,15 +267,6 @@ func collectReferences(ctx context.Context, v document.View, idx *index.Index, p
 			return nil
 		}
 		uriSet[u] = u
-	}
-
-	// Include declaration location explicitly when requested (covers declarations whose AST node isn't revisited).
-	if includeDecl && sym.URI != "" && rename == nil {
-		key := declURI + ":" + rngKey(sym.SelectionRange)
-		if !seen[key] {
-			seen[key] = true
-			out = append(out, lsp.Location{URI: sym.URI, Range: sym.SelectionRange})
-		}
 	}
 
 	var parser *tree_sitter.Parser
@@ -271,10 +360,6 @@ func walkVarRefs(ctx context.Context, n *tree_sitter.Node, varName, capture stri
 			walkVarRefs(ctx, c, varName, capture, v, out)
 		}
 	}
-}
-
-func rngKey(r lsp.Range) string {
-	return fmt.Sprintf("%d:%d-%d:%d", r.Start.Line, r.Start.Character, r.End.Line, r.End.Character)
 }
 
 // Arrow functions capture outer variables implicitly. Ordinary closures
