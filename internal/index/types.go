@@ -448,3 +448,33 @@ func lateStaticSingleton(body *tree_sitter.Node, src []byte) bool {
 	slot := compact(ret)
 	return compact(first) == name+"=get_called_class();" && (strings.HasPrefix(slot, "self::$") || strings.HasPrefix(slot, "static::$")) && compact(guard) == "if(!isset("+slot+")){"+slot+"=new"+name+"();}"
 }
+
+// Infer an untyped factory only when it guards, writes and returns the same slot.
+func cachedSelf(body *tree_sitter.Node, src []byte) bool {
+	if body == nil || body.NamedChildCount() != 2 || body.HasError() {
+		return false
+	}
+	guard, ret := body.NamedChild(0), body.NamedChild(1)
+	if guard.Kind() != "if_statement" || ret.Kind() != "return_statement" || ret.NamedChildCount() != 1 || ret.NamedChild(0).Kind() != "scoped_property_access_expression" {
+		return false
+	}
+	slot := ret.NamedChild(0).Utf8Text(src)
+	if !strings.HasPrefix(slot, "self::$") {
+		return false
+	}
+	block := guard.ChildByFieldName("body")
+	if block == nil || block.NamedChildCount() != 1 || guard.ChildByFieldName("alternative") != nil {
+		return false
+	}
+	stmt := block.NamedChild(0)
+	if stmt.Kind() != "expression_statement" || stmt.NamedChildCount() != 1 {
+		return false
+	}
+	assign := stmt.NamedChild(0)
+	if assign.Kind() != "assignment_expression" || assign.ChildByFieldName("left").Utf8Text(src) != slot {
+		return false
+	}
+	rhs := assign.ChildByFieldName("right")
+	cond := guard.ChildByFieldName("condition")
+	return rhs.Kind() == "object_creation_expression" && rhs.NamedChildCount() > 0 && rhs.NamedChild(0).Utf8Text(src) == "self" && strings.Join(strings.Fields(cond.Utf8Text(src)), "") == "(is_null("+slot+"))"
+}

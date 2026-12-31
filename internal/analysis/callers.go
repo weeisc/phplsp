@@ -101,6 +101,13 @@ func (r *typeResolver) callerArgument(param *tree_sitter.Node, slot uint, name s
 			}
 		}
 		arg := argumentValue(call, slot, name, r.src)
+		// Passing the same parameter back into this method adds no new
+		// caller evidence. Keep independent callers as the source of its type.
+		if method && param.ChildByFieldName("reference_modifier") != nil && arg != nil && arg.Kind() == "variable_name" && arg.Utf8Text(r.src) == name && includesNode(fn, call) {
+			if branch := findAncestorKind(call, "if_statement"); branch != nil && includesNode(fn, branch) && findFirstVarAssignment(fn.ChildByFieldName("body"), name, r.src) == nil {
+				continue
+			}
+		}
 		typ := r.expression(arg, depth+1)
 		if typ == "" {
 			return ""

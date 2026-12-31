@@ -183,7 +183,25 @@ func (idx *Index) traitHost(caller, class string) bool {
 	}
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
-	return idx.traitUsers[strings.ToLower(caller)][idx.typesByFQN[strings.ToLower(class)]]
+	target := idx.typesByFQN[strings.ToLower(class)]
+	if target == nil {
+		return false
+	}
+	seen := map[*TypeSymbol]bool{}
+	var uses func(*TypeSymbol) bool
+	uses = func(t *TypeSymbol) bool {
+		if t == nil || seen[t] {
+			return false
+		}
+		seen[t] = true
+		for _, trait := range t.Traits {
+			if strings.EqualFold(caller, trait) || uses(idx.typesByFQN[strings.ToLower(trait)]) {
+				return true
+			}
+		}
+		return false
+	}
+	return uses(target)
 }
 
 func (idx *Index) traitCanAccess(caller, class string, m *Symbol) bool {
@@ -200,19 +218,36 @@ func (idx *Index) traitCanAccess(caller, class string, m *Symbol) bool {
 func (idx *Index) TraitReceiver(class string) string {
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
-	users := idx.traitUsers[strings.ToLower(class)]
-	if len(users) == 0 || len(users) > 8 {
+	if len(idx.traitUsers[strings.ToLower(class)]) == 0 {
 		return class
 	}
 	var classes []string
-	for ts := range users {
-		if ts.IsTrait {
-			return class
+	seen := map[*TypeSymbol]bool{}
+	stack := []string{class}
+	for len(stack) > 0 {
+		name := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for ts := range idx.traitUsers[strings.ToLower(name)] {
+			if seen[ts] {
+				continue
+			}
+			seen[ts] = true
+			if ts.IsTrait {
+				stack = append(stack, ts.FQN)
+			} else {
+				classes = append(classes, ts.FQN)
+			}
+			// Bound per-keystroke work, never infer from a partial set of hosts.
+			if len(classes) > 96 {
+				return class
+			}
 		}
-		classes = append(classes, ts.FQN)
+	}
+	if len(classes) == 0 {
+		return class
 	}
 	slices.Sort(classes)
-	return MergeTypes(classes...)
+	return strings.Join(classes, "|")
 }
 
 // GuardedImplementations finds concrete declarations behind a positive

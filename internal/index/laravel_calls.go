@@ -148,9 +148,9 @@ func (idx *Index) laravelMethod(class, name string) *Symbol {
 		return m
 	}
 	// Eloquent forwards unresolved calls to its underlying query builder.
-	if model != "" || base == builder || isModel {
+	if model != "" || idx.derivesFrom(base, builder) || isModel {
 		if m := idx.forwardedMethod(baseBuilder, key); m != nil {
-			m.IsStatic = model == "" && base != builder
+			m.IsStatic = isModel
 			return m
 		}
 	}
@@ -273,8 +273,15 @@ func (idx *Index) LaravelResult(receiver, name string) string {
 		return ""
 	default:
 		if !idx.IsModel(receiver) {
-			if (key == "getmodel" || key == "getconnection") && idx.derivesFrom(receiver, builder) {
-				return idx.LaravelResult(builder, key)
+			if idx.derivesFrom(receiver, builder) {
+				if declared := idx.findMember(receiver, key, "method", map[string]bool{}); declared != nil && declared.Container != builder {
+					return ""
+				}
+				result := idx.LaravelResult(builder, key)
+				if result == builder {
+					return receiver
+				}
+				return result
 			}
 			return ""
 		}
@@ -398,7 +405,7 @@ func (idx *Index) CallableMembers(class, caller string, static bool) (methods, p
 		}
 	} else {
 		switch {
-		case model != "" || base == builder:
+		case model != "" || idx.derivesFrom(base, builder):
 			names = builderCalls
 		case base == connection:
 			names = connectionCalls
@@ -426,7 +433,7 @@ func (idx *Index) CallableMembers(class, caller string, static bool) (methods, p
 			add(localScope(m, model, static))
 		}
 	}
-	if model != "" || base == builder {
+	if model != "" || idx.derivesFrom(base, builder) {
 		forwarded, _, _ := idx.CollectMembers(baseBuilder, "")
 		for _, m := range forwarded {
 			if m == nil || m.Kind == lsp.SymbolConstructor {

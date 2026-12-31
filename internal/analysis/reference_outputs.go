@@ -120,7 +120,10 @@ func (r *typeResolver) applyOutput(sym *index.Symbol, out *index.ReferenceOutput
 					callee = r.idx.FindMethod(class, fw.Method)
 				}
 				p, args := forwardedOutput(callee, fw)
-				if p == nil {
+				// A direct recursive pass through the same reference slot
+				// with no other output cannot replace the incoming object.
+				unchanged := p == out && out.Type == t && fw.Previous == "@prior" && len(out.Fields) == 0 && out.Append == ""
+				if p == nil || unchanged {
 					parts[i] = before()
 				} else {
 					parts[i] = r.applyOutput(callee, p, func(slot int) string { return resolve(args[slot]) }, before, depth+1, chain)

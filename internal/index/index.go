@@ -65,6 +65,8 @@ type Symbol struct {
 	HasDeprecated    bool
 }
 
+type TraitAlias struct{ Name, Source, Trait, Visibility string }
+
 // TypeSymbol stores a class, interface, trait, or enum and its members/relations.
 type TypeSymbol struct {
 	Symbol
@@ -84,7 +86,7 @@ type TypeSymbol struct {
 	Bindings          map[string]string
 	Macros            []*Symbol
 	Proxy             string
-	TraitAliases      map[string]bool
+	TraitAliases      map[string]TraitAlias
 	TraitVisibility   map[string]string
 	DynamicProperties map[string]bool
 	ContextWrites     map[string][]string // member -> fields receiving $this->field->member writes
@@ -561,8 +563,25 @@ func (idx *Index) findMember(classFQN, name, kind string, visited map[string]boo
 		}
 	}
 
+	alias := ts.TraitAliases[name]
 	for _, traitFQN := range ts.Traits {
-		if sym := idx.findMember(traitFQN, name, kind, visited); sym != nil {
+		source := name
+		if kind == "method" && alias.Source != "" {
+			if alias.Trait != "" && !strings.EqualFold(alias.Trait, traitFQN) {
+				continue
+			}
+			source = alias.Source
+		}
+		if sym := idx.findMember(traitFQN, source, kind, visited); sym != nil {
+			if kind == "method" && alias.Source != "" {
+				m := *sym
+				m.Detail = strings.Replace(m.Detail, m.Name+"(", alias.Name+"(", 1)
+				m.Name, m.Container, m.FQN = alias.Name, ts.FQN, ts.FQN+"::"+alias.Name
+				if alias.Visibility != "" {
+					m.Visibility = alias.Visibility
+				}
+				sym = &m
+			}
 			// A trait is composed into the using class. Keep its declaration
 			// location, but bind self/parent there, even for inherited calls.
 			if !ts.IsTrait && (sym.ObjectType == "self" || sym.ObjectType == "parent") {
@@ -605,6 +624,9 @@ func (idx *Index) derivesFrom(child, parent string) bool {
 	return false
 }
 
+// AnonymousScope marks a child scope without granting access to private parent members.
+const AnonymousScope = "@anonymous:"
+
 // CollectMembers gathers members accessible from the caller's class scope.
 func (idx *Index) CollectMembers(classFQN, caller string) (methods, props, consts []*Symbol) {
 	visited := make(map[string]bool)
@@ -624,7 +646,8 @@ func (idx *Index) CollectMembers(classFQN, caller string) (methods, props, const
 			return
 		}
 		same := strings.EqualFold(caller, owner)
-		protected := caller != "" && (same || idx.derivesFrom(caller, owner) || idx.derivesFrom(owner, caller))
+		scope := strings.TrimPrefix(caller, AnonymousScope)
+		protected := scope != "" && (same || idx.derivesFrom(scope, owner) || idx.derivesFrom(owner, scope))
 		visible := func(s *Symbol) bool {
 			switch s.Visibility {
 			case "private":
@@ -638,6 +661,14 @@ func (idx *Index) CollectMembers(classFQN, caller string) (methods, props, const
 			if !seenM[mk] && visible(m) {
 				seenM[mk] = true
 				methods = append(methods, m)
+			}
+		}
+		for mk := range ts.TraitAliases {
+			if !seenM[mk] {
+				if m := idx.findMember(fqn, mk, "method", map[string]bool{}); m != nil && visible(m) {
+					seenM[mk] = true
+					methods = append(methods, m)
+				}
 			}
 		}
 		for pk, p := range ts.Properties {
@@ -1058,11 +1089,13 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 							continue
 						}
 						alias := clause.NamedChild(clause.NamedChildCount() - 1)
+						source := clause.NamedChild(0)
+						var trait string
+						if source.Kind() == "class_constant_access_expression" && source.NamedChildCount() >= 2 {
+							trait = sc.ResolveClass(source.NamedChild(0).Utf8Text(src))
+							source = source.NamedChild(source.NamedChildCount() - 1)
+						}
 						if alias.Kind() == "visibility_modifier" {
-							source := clause.NamedChild(0)
-							if source.Kind() == "class_constant_access_expression" && source.NamedChildCount() > 0 {
-								source = source.NamedChild(source.NamedChildCount() - 1)
-							}
 							if ts.TraitVisibility == nil {
 								ts.TraitVisibility = map[string]string{}
 							}
@@ -1070,9 +1103,13 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 						}
 						if alias.Kind() == "name" {
 							if ts.TraitAliases == nil {
-								ts.TraitAliases = map[string]bool{}
+								ts.TraitAliases = map[string]TraitAlias{}
 							}
-							ts.TraitAliases[strings.ToLower(alias.Utf8Text(src))] = true
+							a := TraitAlias{Name: alias.Utf8Text(src), Source: strings.ToLower(source.Utf8Text(src)), Trait: trait}
+							if vis := clause.NamedChild(1); vis.Kind() == "visibility_modifier" {
+								a.Visibility = strings.ToLower(vis.Utf8Text(src))
+							}
+							ts.TraitAliases[strings.ToLower(a.Name)] = a
 						}
 					}
 					continue
@@ -1114,6 +1151,8 @@ func extractTypeSymbol(n *tree_sitter.Node, uri string, src []byte, lines *docum
 			lateBound := baseReturn && sc.ObjectType(DocType(doc, "@return", "")) == "static"
 			if lateBound || (baseReturn || untyped) && hasChildKind(m, "static_modifier") && lateStaticSingleton(m.ChildByFieldName("body"), src) {
 				result = "static"
+			} else if untyped && hasChildKind(m, "static_modifier") && cachedSelf(m.ChildByFieldName("body"), src) {
+				result = "self"
 			}
 			ts.Methods[strings.ToLower(mName)] = &Symbol{
 				ObjectType: result, Factory: factory, ReturnsQuery: result == builder && sc.returnsQuery(m, src),

@@ -134,7 +134,7 @@ func (f *flowCheck) closedType(class, member string, method, static bool, seen m
 	}
 	seen[key] = true
 	if method {
-		if ts.TraitAliases[strings.ToLower(member)] {
+		if _, ok := ts.TraitAliases[strings.ToLower(member)]; ok {
 			return false
 		}
 		if static && ts.Methods["__callstatic"] != nil || !static && ts.Methods["__call"] != nil {

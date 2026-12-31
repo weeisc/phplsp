@@ -140,6 +140,7 @@ func TypeHierarchy(ctx context.Context, idx *index.Index, item lsp.HierarchyItem
 		out = append(out, hierarchyItem(&t.Symbol))
 	}
 	if sub {
+		idx.LoadImplementationCandidates(ctx, sym.FQN)
 		for _, t := range idx.AllTypes() {
 			if ctx.Err() != nil {
 				return nil

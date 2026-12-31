@@ -424,6 +424,11 @@ func loopVariable(n *tree_sitter.Node, name string, src []byte) *tree_sitter.Nod
 func enclosingClassFQN(n *tree_sitter.Node, src []byte, sc *index.FileScope) string {
 	for cur := n; cur != nil; cur = cur.Parent() {
 		switch cur.Kind() {
+		case "anonymous_class":
+			if base := findFirstNamedChild(cur, "base_clause"); base != nil && base.NamedChildCount() > 0 {
+				return index.AnonymousScope + sc.ResolveClass(base.NamedChild(0).Utf8Text(src))
+			}
+			return ""
 		case "class_declaration", "interface_declaration", "trait_declaration", "enum_declaration":
 			if nn := cur.ChildByFieldName("name"); nn != nil {
 				name := nn.Utf8Text(src)

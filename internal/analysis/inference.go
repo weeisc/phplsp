@@ -194,6 +194,14 @@ func (r *typeResolver) expression(expr *tree_sitter.Node, depth int) string {
 			raw := fn.Utf8Text(r.src)
 			declared := r.idx.FindFunction(r.scope.ResolveFunctionCandidates(raw))
 			helper := strings.ToLower(strings.TrimPrefix(raw, "\\"))
+			// Test fixtures can shadow Laravel's request() only in the test bootstrap.
+			if helper == "request" && declared != nil && declared.ObjectType == "" && r.scope.FunctionImports[helper] == "" {
+				if root, _, ok := strings.Cut(strings.ToLower(declared.URI), "/tests/fixtures/"); ok {
+					if owner := r.idx.FindType(r.class); owner != nil && strings.HasPrefix(strings.ToLower(owner.URI), root+"/app/") {
+						declared = r.idx.FindFunction([]string{helper})
+					}
+				}
+			}
 			if (declared == nil || declared.ObjectType == "" && strings.EqualFold(declared.FQN, helper)) && r.scope.FunctionImports[helper] == "" {
 				args := expr.ChildByFieldName("arguments")
 				if args != nil && args.NamedChildCount() == 0 {
@@ -487,7 +495,21 @@ func (r *typeResolver) lookupVariable(node *tree_sitter.Node, depth int) (typ st
 		if target := r.macroReceiver(node); target != "" {
 			return target
 		}
-		return r.idx.TraitReceiver(r.class)
+		if base, ok := strings.CutPrefix(r.class, index.AnonymousScope); ok {
+			return base
+		}
+		typ = r.idx.TraitReceiver(r.class)
+		if typ == r.class {
+			return typ
+		}
+		var tests []refinement
+		for cur := node; cur != nil && !isCallable(cur); cur = cur.Parent() {
+			tests = r.enclosingTests(cur, node, tests)
+		}
+		for i := len(tests) - 1; i >= 0; i-- {
+			typ = r.narrow(typ, name, tests[i].condition, tests[i].truth, 0)
+		}
+		return typ
 	}
 	var tests []refinement
 	defer func() {

@@ -36,6 +36,7 @@ func Implementations(ctx context.Context, v document.View, idx *index.Index, pos
 	default:
 		return out
 	}
+	idx.LoadImplementationCandidates(ctx, root)
 	children := make(map[string][]*index.TypeSymbol)
 	for _, ts := range idx.AllTypes() {
 		if ctx.Err() != nil {
