@@ -44,10 +44,10 @@ func MergeTypes(types ...string) string {
 // Each alternative must supply the member. Within an intersection, any
 // constituent can declare it. Keep distinct locations for F12 and rename.
 func (idx *Index) commonMethod(classes []string, name string) *Symbol {
-	return idx.compositeMember(classes, name, "method")
+	return idx.compositeMember(classes, name, "method", "")
 }
 
-func (idx *Index) compositeMember(groups []string, name, kind string) *Symbol {
+func (idx *Index) compositeMember(groups []string, name, kind, caller string) *Symbol {
 	var out *Symbol
 	var results, labels []string
 	var locations []lsp.Location
@@ -63,7 +63,7 @@ func (idx *Index) compositeMember(groups []string, name, kind string) *Symbol {
 			case "const":
 				m = idx.FindClassConst(class, name)
 			}
-			if m == nil || m.Visibility != "public" {
+			if m == nil || m.Visibility != "public" && !idx.traitCanAccess(caller, class, m) {
 				continue
 			}
 			if out == nil {
@@ -126,7 +126,7 @@ func (idx *Index) compositeMember(groups []string, name, kind string) *Symbol {
 
 // Collect each constituent once instead of looking up every candidate in
 // every class. This also includes Laravel's forwarded and virtual members.
-func (idx *Index) compositeMembers(receiver string, static bool) (methods, props, consts []*Symbol) {
+func (idx *Index) compositeMembers(receiver, caller string, static bool) (methods, props, consts []*Symbol) {
 	groups := SplitType(receiver, '|')
 	type candidate struct {
 		sym  *Symbol
@@ -135,7 +135,7 @@ func (idx *Index) compositeMembers(receiver string, static bool) (methods, props
 	sets := [3]map[string]candidate{{}, {}, {}}
 	for i, group := range groups {
 		for _, class := range SplitType(group, '&') {
-			ms, ps, cs := idx.CallableMembers(class, "", static)
+			ms, ps, cs := idx.CallableMembers(class, caller, static)
 			for k, list := range [][]*Symbol{ms, ps, cs} {
 				for _, m := range list {
 					if m == nil {
@@ -173,6 +173,27 @@ func (idx *Index) compositeMembers(receiver string, static bool) (methods, props
 		}
 	}
 	return
+}
+
+// A trait method executes in the scope of each composing class. Never grant
+// that class's visibility to callers outside the trait.
+func (idx *Index) traitHost(caller, class string) bool {
+	if caller == "" || class == "" || caller == class {
+		return false
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	return idx.traitUsers[strings.ToLower(caller)][idx.typesByFQN[strings.ToLower(class)]]
+}
+
+func (idx *Index) traitCanAccess(caller, class string, m *Symbol) bool {
+	if !idx.traitHost(caller, class) {
+		return false
+	}
+	if strings.EqualFold(m.Container, class) || idx.traitHost(m.Container, class) {
+		return true
+	}
+	return m.Visibility == "protected" && idx.derivesFrom(class, m.Container)
 }
 
 // Resolve self and $this inside a trait against the classes that compose it.

@@ -439,10 +439,15 @@ func resolveStaticTargetClass(tok string, sc *index.FileScope, enclosingClass st
 	case "self", "static":
 		return idx.TraitReceiver(enclosingClass)
 	case "parent":
-		if ts := idx.FindType(enclosingClass); ts != nil {
-			return ts.Parent
+		var parents []string
+		for _, host := range index.SplitType(idx.TraitReceiver(enclosingClass), '|') {
+			ts := idx.FindType(host)
+			if ts == nil || ts.Parent == "" {
+				return ""
+			}
+			parents = append(parents, ts.Parent)
 		}
-		return ""
+		return index.MergeTypes(parents...)
 	default:
 		return sc.ResolveClass(tok)
 	}

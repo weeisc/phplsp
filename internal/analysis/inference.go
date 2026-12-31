@@ -271,7 +271,7 @@ func (r *typeResolver) expression(expr *tree_sitter.Node, depth int) string {
 			if result := r.idx.LaravelResult(receiver, method); result != "" {
 				return result
 			}
-			sym := r.idx.FindMethod(receiver, method)
+			sym := r.idx.FindMethodFrom(receiver, method, r.class)
 			if sym != nil {
 				source := sym
 				if f := sym.Factory; f != nil && f.Forwards {
@@ -293,7 +293,7 @@ func (r *typeResolver) expression(expr *tree_sitter.Node, depth int) string {
 			}
 			return r.specializedResult(sym, receiver, expr, depth)
 		}
-		prop := r.idx.FindProperty(receiver, name.Utf8Text(r.src))
+		prop := r.idx.FindPropertyFrom(receiver, name.Utf8Text(r.src), r.class)
 		if name.Utf8Text(r.src) == "app" && r.idx.IsProvider(receiver) {
 			return index.ContainerClass
 		}

@@ -155,7 +155,7 @@ func resolveAtPosition(v document.View, idx *index.Index, pos lsp.Position) (*in
 		case "member_call_expression", "nullsafe_member_call_expression":
 			if fieldEqual(parent, "name", node) {
 				if cls := inferExprClass(parent.ChildByFieldName("object"), v.Src, sc, enclosingClass, idx); cls != "" {
-					if sym := idx.FindMethod(cls, node.Utf8Text(v.Src)); sym != nil {
+					if sym := idx.FindMethodFrom(cls, node.Utf8Text(v.Src), enclosingClass); sym != nil {
 						return sym, nil
 					}
 				}
@@ -164,7 +164,7 @@ func resolveAtPosition(v document.View, idx *index.Index, pos lsp.Position) (*in
 		case "member_access_expression", "nullsafe_member_access_expression":
 			if fieldEqual(parent, "name", node) {
 				if cls := inferExprClass(parent.ChildByFieldName("object"), v.Src, sc, enclosingClass, idx); cls != "" {
-					if sym := idx.FindProperty(cls, node.Utf8Text(v.Src)); sym != nil {
+					if sym := idx.FindPropertyFrom(cls, node.Utf8Text(v.Src), enclosingClass); sym != nil {
 						return sym, nil
 					}
 				}
@@ -173,7 +173,7 @@ func resolveAtPosition(v document.View, idx *index.Index, pos lsp.Position) (*in
 		case "scoped_call_expression":
 			if fieldEqual(parent, "name", node) {
 				if cls := resolveScopeClass(parent.ChildByFieldName("scope"), v.Src, sc, enclosingClass, idx); cls != "" {
-					if sym := idx.FindMethod(cls, node.Utf8Text(v.Src)); sym != nil {
+					if sym := idx.FindMethodFrom(cls, node.Utf8Text(v.Src), enclosingClass); sym != nil {
 						return sym, nil
 					}
 				}
@@ -202,7 +202,7 @@ func resolveAtPosition(v document.View, idx *index.Index, pos lsp.Position) (*in
 		case "scoped_property_access_expression":
 			if fieldEqual(parent, "name", node) || node.Kind() == "variable_name" {
 				if cls := resolveScopeClass(parent.ChildByFieldName("scope"), v.Src, sc, enclosingClass, idx); cls != "" {
-					if sym := idx.FindProperty(cls, node.Utf8Text(v.Src)); sym != nil {
+					if sym := idx.FindPropertyFrom(cls, node.Utf8Text(v.Src), enclosingClass); sym != nil {
 						return sym, nil
 					}
 				}
@@ -333,7 +333,7 @@ func resolveScopeClass(scope *tree_sitter.Node, src []byte, sc *index.FileScope,
 		name := scope.ChildByFieldName("name")
 		if owner != nil && name != nil {
 			cls := resolveStaticTargetClass(owner.Utf8Text(src), sc, enclosingClass, idx)
-			if p := idx.FindProperty(cls, name.Utf8Text(src)); p != nil {
+			if p := idx.FindPropertyFrom(cls, name.Utf8Text(src), enclosingClass); p != nil {
 				return p.ClassString
 			}
 		}

@@ -126,7 +126,7 @@ func resolveCallSymbol(call *tree_sitter.Node, src []byte, sc *index.FileScope, 
 		if cls == "" {
 			return nil
 		}
-		return idx.FindMethod(cls, name.Utf8Text(src))
+		return idx.FindMethodFrom(cls, name.Utf8Text(src), enclosingClass)
 	case "scoped_call_expression":
 		scope := call.ChildByFieldName("scope")
 		name := call.ChildByFieldName("name")
@@ -137,7 +137,7 @@ func resolveCallSymbol(call *tree_sitter.Node, src []byte, sc *index.FileScope, 
 		if cls == "" {
 			return nil
 		}
-		return idx.FindMethod(cls, name.Utf8Text(src))
+		return idx.FindMethodFrom(cls, name.Utf8Text(src), enclosingClass)
 	case "object_creation_expression":
 		for i := uint(0); i < call.NamedChildCount(); i++ {
 			c := call.NamedChild(i)

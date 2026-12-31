@@ -220,7 +220,7 @@ func resolveCalleeBeforeParen(beforeParen []byte, cursorNode *tree_sitter.Node, 
 	if strings.HasSuffix(rest, "->") {
 		expr := strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(rest, "?->"), "->"), " \t")
 		if cls := resolveMemberCompletionClass(expr, cursorNode, src, sc, enclosingClass, idx); cls != "" {
-			return idx.FindMethod(cls, name)
+			return idx.FindMethodFrom(cls, name, enclosingClass)
 		}
 		return nil
 	}
@@ -229,7 +229,7 @@ func resolveCalleeBeforeParen(beforeParen []byte, cursorNode *tree_sitter.Node, 
 	if strings.HasSuffix(rest, "::") {
 		expr := strings.TrimRight(strings.TrimSuffix(rest, "::"), " \t")
 		if cls := staticReceiver(expr, cursorNode, src, sc, enclosingClass, idx); cls != "" {
-			return idx.FindMethod(cls, name)
+			return idx.FindMethodFrom(cls, name, enclosingClass)
 		}
 		return nil
 	}

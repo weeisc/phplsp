@@ -326,9 +326,15 @@ func modelResult(element, key string) string {
 
 func (idx *Index) CallableMembers(class, caller string, static bool) (methods, props, consts []*Symbol) {
 	if CompositeType(class) {
-		return idx.compositeMembers(class, static)
+		if caller == "" || idx.TraitReceiver(caller) != class {
+			caller = ""
+		}
+		return idx.compositeMembers(class, caller, static)
 	}
 	base, model := idx.receiverClass(class)
+	if idx.traitHost(caller, base) {
+		caller = base
+	}
 	methods, props, consts = idx.CollectMembers(base, caller)
 	seen := map[string]int{}
 	for i, m := range methods {

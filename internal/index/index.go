@@ -434,8 +434,13 @@ func (idx *Index) FindConst(candidates []string) *Symbol {
 
 // FindMethod resolves a method on classFQN or any used trait, parent class, or interface.
 func (idx *Index) FindMethod(classFQN, name string) *Symbol {
+	return idx.FindMethodFrom(classFQN, name, "")
+}
+
+// FindMethodFrom preserves the lexical scope when resolving a trait receiver.
+func (idx *Index) FindMethodFrom(classFQN, name, caller string) *Symbol {
 	if CompositeType(classFQN) {
-		return idx.commonMethod(SplitType(classFQN, '|'), name)
+		return idx.compositeMember(SplitType(classFQN, '|'), name, "method", caller)
 	}
 	if sym := idx.laravelMethod(classFQN, name); sym != nil {
 		return sym
@@ -445,8 +450,13 @@ func (idx *Index) FindMethod(classFQN, name string) *Symbol {
 
 // FindProperty resolves a property (name without leading '$') on classFQN or ancestors/traits.
 func (idx *Index) FindProperty(classFQN, name string) *Symbol {
+	return idx.FindPropertyFrom(classFQN, name, "")
+}
+
+// FindPropertyFrom uses the same trait scope as FindMethodFrom.
+func (idx *Index) FindPropertyFrom(classFQN, name, caller string) *Symbol {
 	if CompositeType(classFQN) {
-		return idx.compositeMember(SplitType(classFQN, '|'), name, "property")
+		return idx.compositeMember(SplitType(classFQN, '|'), name, "property", caller)
 	}
 	class := classFQN
 	class, _, _ = strings.Cut(class, "<")
@@ -476,7 +486,7 @@ func (idx *Index) FindProperty(classFQN, name string) *Symbol {
 // FindClassConst resolves a class constant or enum case on classFQN or ancestors/traits/interfaces.
 func (idx *Index) FindClassConst(classFQN, name string) *Symbol {
 	if CompositeType(classFQN) {
-		return idx.compositeMember(SplitType(classFQN, '|'), name, "const")
+		return idx.compositeMember(SplitType(classFQN, '|'), name, "const", "")
 	}
 	return idx.findMember(classFQN, name, "const", make(map[string]bool))
 }
