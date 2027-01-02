@@ -114,6 +114,22 @@
 - 对运行时传入的键，利用 `foreach`、`isset`、`array_key_exists`、严格相等或严格模式的 `in_array` 判断候选范围。同一个局部键写入后可以直接回读。缺少字段或无法确定键时，保守处理。
 - 在循环中跟踪引用转绑、提前退出和继续迭代，最多尝试五轮。按引用遍历数组时会区分跳过的元素和写入的元素。若数组字面量的顺序可确定，还会跟踪循环结束后仍指向最后一个元素的引用。可用 `unset($item)` 解除绑定。
 
+## Laravel 字符串键
+
+在下列调用的字符串参数中使用补全、悬停、转到定义或查找引用。悬停显示键名和相对源文件位置。可从配置数组键、翻译键、路由名或视图文件开头反查调用。
+
+| 调用 | 查找范围 |
+| --- | --- |
+| `env('APP_NAME')` | 优先使用根目录的 `.env`，找不到该键时查找 `.env.*` |
+| `config('database.connections.mysql')` | `config/*.php` 返回数组中的静态键，支持嵌套层级 |
+| `view('orders.detail')` | `resources/views/orders/detail.blade.php` 或普通 PHP 视图 |
+| `__('messages.saved')`、`trans('messages.saved')` | `lang` 和 `resources/lang` 下的各语言 PHP 文件及 JSON 词条 |
+| `route('admin.orders')` | 路由的 `->name()` 和 `as`，包括静态分组前缀 |
+
+也支持常见的 `Config::get`、`View::make`、`Lang::get`、`Route::has`、`redirect()->route` 和 `to_route`。补全替换引号内的键，保留其余参数。多语言或重复声明会返回多个位置。未保存的 PHP 编辑会更新索引，环境和 JSON 文件在保存后刷新。
+
+环境文件只提取键名及位置，不把值写入索引缓存或悬停。分析不会运行 PHP，不推断部署环境注入的变量、动态拼接的名称或运行时注册的资源。
+
 ## 代码导航与重构
 
 ### 声明、类型定义与代码结构

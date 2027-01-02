@@ -42,6 +42,9 @@ func Completion(v document.View, idx *index.Index, target config.PHPVersion, pos
 		off = len(v.Src)
 	}
 
+	if key, ok := LaravelCompletionKey(v, idx, pos); ok {
+		return laravelCompletion(v, idx, key, off)
+	}
 	sc := index.ParseFileScope(v.Root, v.Src, uint(off))
 	node := nodeAtOffset(v.Root, uint(off))
 	enclosingClass := enclosingClassFQN(node, v.Src, sc)

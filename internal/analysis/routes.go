@@ -21,7 +21,7 @@ func routeCall(arg *tree_sitter.Node, src []byte, sc *index.FileScope) *tree_sit
 		return nil
 	}
 	call := args.Parent()
-	if !isRouterCall(call, src, sc) {
+	if !index.IsRouterCall(call, src, sc) {
 		return nil
 	}
 	slot := uint(1)
@@ -55,29 +55,6 @@ func routeInvokeArg(value *tree_sitter.Node, src []byte) *tree_sitter.Node {
 		return arg
 	}
 	return nil
-}
-
-func isRouterCall(call *tree_sitter.Node, src []byte, sc *index.FileScope) bool {
-	for call != nil && call.ChildByFieldName("name") != nil {
-		switch call.Kind() {
-		case "scoped_call_expression":
-			scope := call.ChildByFieldName("scope")
-			if scope == nil {
-				return false
-			}
-			raw := scope.Utf8Text(src)
-			class := sc.ResolveClass(raw)
-			return strings.EqualFold(class, "Illuminate\\Support\\Facades\\Route") || strings.EqualFold(class, "Route") || raw == "Route" && sc.ClassImports["route"] == ""
-		case "member_call_expression":
-			call = call.ChildByFieldName("object")
-			if call != nil && call.Kind() == "variable_name" {
-				return call.Utf8Text(src) == "$router" || call.Utf8Text(src) == "$route"
-			}
-		default:
-			return false
-		}
-	}
-	return false
 }
 
 func routeString(n *tree_sitter.Node, src []byte) string {
@@ -119,7 +96,7 @@ func routeGroup(call *tree_sitter.Node, src []byte, sc *index.FileScope) (contro
 	for n := call; n != nil; n = n.Parent() {
 		if n != call {
 			name := n.ChildByFieldName("name")
-			if name == nil || name.Utf8Text(src) != "group" || !isRouterCall(n, src, sc) {
+			if name == nil || name.Utf8Text(src) != "group" || !index.IsRouterCall(n, src, sc) {
 				continue
 			}
 		}

@@ -20,7 +20,7 @@ import (
 
 const (
 	ServerName    = "phplsp"
-	ServerVersion = "0.16.3"
+	ServerVersion = "0.17.0"
 )
 
 // Server coordinates LSP lifecycle, document sync, workspace index, diagnostics, and requests.
@@ -248,7 +248,7 @@ func (s *Server) onInitialize(msg lsp.IncomingMessage) {
 			HoverProvider:           true,
 			WorkspaceSymbolProvider: true,
 			CompletionProvider: &lsp.CompletionOptions{
-				TriggerCharacters: []string{">", ":", "$", `\`, "'", "\""},
+				TriggerCharacters: []string{".", ">", ":", "$", `\`, "'", "\""},
 			},
 			SignatureHelpProvider: &lsp.SignatureHelpOptions{
 				TriggerCharacters:   []string{"(", ",", ":"},
@@ -381,9 +381,11 @@ func (s *Server) onHover(msg lsp.IncomingMessage) {
 	}
 
 	var hover *lsp.Hover
-	s.docs.WithDocument(params.TextDocument.URI, func(v document.View) {
+	if !s.docs.WithDocument(params.TextDocument.URI, func(v document.View) {
 		hover = analysis.Hover(v, s.idx, params.Position)
-	})
+	}) {
+		hover = analysis.Hover(document.View{URI: params.TextDocument.URI}, s.idx, params.Position)
+	}
 	_ = s.transport.SendResult(msg.ID, hover)
 }
 
@@ -433,6 +435,11 @@ func (s *Server) onCompletion(msg lsp.IncomingMessage) {
 		indexing = true
 	}
 	s.docs.WithDocument(params.TextDocument.URI, func(v document.View) {
+		if params.Context != nil && params.Context.TriggerCharacter == "." {
+			if _, ok := analysis.LaravelCompletionKey(v, s.idx, params.Position); !ok {
+				return
+			}
+		}
 		list = analysis.Completion(v, s.idx, s.cfg.PHPVersion, params.Position)
 		if !s.snippetSupport {
 			for i := range list.Items {
@@ -481,6 +488,10 @@ func (s *Server) onReferences(msg lsp.IncomingMessage) {
 	var params lsp.ReferenceParams
 	if err := json.Unmarshal(msg.Params, &params); err != nil {
 		_ = s.transport.SendError(msg.ID, lsp.CodeInvalidParams, err.Error())
+		return
+	}
+	if key, ok := s.idx.LaravelKeyAt(params.TextDocument.URI, params.Position); ok {
+		_ = s.transport.SendResult(msg.ID, s.idx.LaravelLocations(key, params.Context.IncludeDeclaration, true))
 		return
 	}
 	v, release := s.docs.Snapshot(params.TextDocument.URI)

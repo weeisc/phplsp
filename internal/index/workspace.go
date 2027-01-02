@@ -198,6 +198,9 @@ func (idx *Index) ScanWorkspace(ctx context.Context, cacheDir string, progress f
 			}
 			return nil
 		}
+		if strings.HasPrefix(d.Name(), ".env") || filepath.Ext(path) == ".json" && filepath.Base(filepath.Dir(path)) == "lang" {
+			idx.refreshResource(path, false)
+		}
 		if strings.EqualFold(filepath.Ext(path), ".php") && !idx.excludedPath(path) {
 			f := &scanFile{path: path, file: d}
 			files = append(files, f)
@@ -238,7 +241,7 @@ func (idx *Index) ScanWorkspace(ctx context.Context, cacheDir string, progress f
 			err := parser.SetLanguage(tree_sitter.NewLanguage(tree_sitter_php.LanguagePHP()))
 			for f := range jobs {
 				if err == nil && ctx.Err() == nil {
-					f.read(parser, enc, cached[f.uri])
+					f.read(idx, parser, enc, cached[f.uri])
 				}
 				batch.Done()
 			}
@@ -351,7 +354,7 @@ func (idx *Index) ScanWorkspace(ctx context.Context, cacheDir string, progress f
 	return stats
 }
 
-func (f *scanFile) read(parser *tree_sitter.Parser, enc document.Encoding, old cacheEntry) {
+func (f *scanFile) read(idx *Index, parser *tree_sitter.Parser, enc document.Encoding, old cacheEntry) {
 	if info, err := f.file.Info(); err != nil || info.Size() > 2*1024*1024 {
 		return
 	}
@@ -371,6 +374,6 @@ func (f *scanFile) read(parser *tree_sitter.Parser, enc document.Encoding, old c
 		return
 	}
 	defer tree.Close()
-	f.entry.Symbols = extractFileSymbols(f.uri, src, document.NewLineIndex(src), tree.RootNode(), enc)
+	f.entry.Symbols = idx.extractFileSymbols(f.uri, src, document.NewLineIndex(src), tree.RootNode(), enc)
 	f.entry.Symbols.digest = f.entry.Digest
 }

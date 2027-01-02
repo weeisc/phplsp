@@ -22,6 +22,11 @@ func References(v document.View, idx *index.Index, pos lsp.Position, includeDecl
 }
 
 func ReferencesContext(ctx context.Context, v document.View, idx *index.Index, pos lsp.Position, includeDecl bool, openBufs map[string][]byte) []lsp.Location {
+	if idx != nil && ctx.Err() == nil {
+		if key, ok := idx.LaravelKeyAt(v.URI, pos); ok {
+			return idx.LaravelLocations(key, includeDecl, true)
+		}
+	}
 	return collectReferences(ctx, v, idx, pos, includeDecl, openBufs, nil)
 }
 

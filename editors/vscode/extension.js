@@ -96,7 +96,7 @@ async function startClient(context, reason) {
     transport: TransportKind.stdio,
   };
 
-  fileWatcher = vscode.workspace.createFileSystemWatcher("**/*.php");
+  fileWatcher = vscode.workspace.createFileSystemWatcher("**/{*.php,.env,.env.*,lang/*.json}");
   const clientOptions = {
     middleware: { provideCodeActions },
     documentSelector: [{ scheme: "file", language: "php" }],
@@ -263,6 +263,20 @@ async function showLocations(uri, position, matches) {
   );
 }
 
+// Ask about saved keys by URI and position only. Never synchronize .env
+// contents as a PHP document or enable PHP diagnostics for translation JSON.
+const keyFiles = [{ scheme: "file", pattern: "**/{.env,.env.*,lang/*.json}" }];
+async function keyRequest(method, doc, position, context, token) {
+  const active = client;
+  if (!active?.isRunning() || doc.isDirty) return;
+  const result = await active.sendRequest("textDocument/" + method, {
+    textDocument: { uri: doc.uri.toString() }, position, context,
+  }, token);
+  if (!result) return;
+  const converter = active.protocol2CodeConverter;
+  return method === "hover" ? converter.asHover(result) : result.map(loc => converter.asLocation(loc));
+}
+
 async function activate(context) {
   outputChannel = vscode.window.createOutputChannel("phplsp");
   indexStatus = vscode.window.createStatusBarItem("phplsp.index", vscode.StatusBarAlignment.Right, 100);
@@ -271,6 +285,12 @@ async function activate(context) {
   context.subscriptions.push(outputChannel, indexStatus);
 
   context.subscriptions.push(
+    vscode.languages.registerReferenceProvider(keyFiles, {
+      provideReferences: (doc, pos, context, token) => keyRequest("references", doc, pos, context, token),
+    }),
+    vscode.languages.registerHoverProvider(keyFiles, {
+      provideHover: (doc, pos, token) => keyRequest("hover", doc, pos, undefined, token),
+    }),
     vscode.commands.registerCommand("phplsp.showLocations", showLocations),
     vscode.commands.registerCommand("phplsp.fixWorkspace", fixWorkspace),
     vscode.commands.registerCommand("phplsp.showOutput", () => outputChannel.show(true)),

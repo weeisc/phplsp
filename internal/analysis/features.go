@@ -12,6 +12,11 @@ import (
 
 // Definition resolves the target definition location(s) for the symbol under pos.
 func Definition(v document.View, idx *index.Index, pos lsp.Position) []lsp.Location {
+	if idx != nil {
+		if key, ok := idx.LaravelKeyAt(v.URI, pos); ok {
+			return idx.LaravelLocations(key, true, false)
+		}
+	}
 	sym, localLoc := resolveAtPosition(v, idx, pos)
 	if localLoc != nil {
 		return []lsp.Location{*localLoc}
@@ -27,7 +32,13 @@ func Definition(v document.View, idx *index.Index, pos lsp.Position) []lsp.Locat
 
 // Hover returns a Markdown hover card for the symbol under pos.
 func Hover(v document.View, idx *index.Index, pos lsp.Position) *lsp.Hover {
-	if v.Root == nil || idx == nil {
+	if idx == nil {
+		return nil
+	}
+	if key, ok := idx.LaravelKeyAt(v.URI, pos); ok {
+		return laravelHover(idx, key)
+	}
+	if v.Root == nil {
 		return nil
 	}
 	sym, local := resolveAtPosition(v, idx, pos)

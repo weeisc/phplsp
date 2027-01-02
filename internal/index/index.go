@@ -100,6 +100,7 @@ type TypeSymbol struct {
 }
 
 type fileSymbols struct {
+	LaravelKeys []LaravelKey
 	Types       []*TypeSymbol
 	Functions   []*Symbol
 	Consts      []*Symbol
@@ -121,6 +122,7 @@ type Index struct {
 	bootstrap      *fileSymbols
 	macroProviders map[*TypeSymbol]bool
 	traitUsers     map[string]map[*TypeSymbol]bool
+	keyFiles       map[string][]LaravelKey
 	files          map[string]*fileSymbols
 	outputMethods  map[string]int
 	byName         map[uint32]map[string]struct{}
@@ -138,6 +140,7 @@ func New(cfg config.Config, enc document.Encoding) *Index {
 		cfg:            cfg,
 		outputMethods:  make(map[string]int),
 		encoding:       enc,
+		keyFiles:       make(map[string][]LaravelKey),
 		files:          make(map[string]*fileSymbols),
 		bindings:       make(map[string]map[*TypeSymbol]string),
 		macroProviders: make(map[*TypeSymbol]bool),
@@ -213,7 +216,11 @@ func (idx *Index) hasFile(uri string) bool {
 // A lazily loaded vendor file can still change after it was first resolved.
 func (idx *Index) RefreshWatchedFile(uri string, deleted bool) {
 	path, ok := config.URIToPath(uri)
-	if !ok || idx.cfg.RootPath == "" || !strings.EqualFold(filepath.Ext(path), ".php") {
+	if !ok || idx.cfg.RootPath == "" {
+		return
+	}
+	if !strings.EqualFold(filepath.Ext(path), ".php") {
+		idx.refreshResource(path, deleted)
 		return
 	}
 	rel, err := filepath.Rel(idx.cfg.RootPath, path)
@@ -244,7 +251,7 @@ func (idx *Index) UpdateDocument(v document.View) {
 	if path, ok := config.URIToPath(v.URI); ok && idx.excludedPath(path) {
 		return
 	}
-	symbols := extractFileSymbols(v.URI, v.Src, v.Lines, v.Root, v.Encoding)
+	symbols := idx.extractFileSymbols(v.URI, v.Src, v.Lines, v.Root, v.Encoding)
 	symbols.live = true
 	symbols.digest = sha256.Sum256(v.Src)
 	key := document.NormalizeURI(v.URI)
@@ -286,7 +293,7 @@ func (idx *Index) ReloadFile(uri string) {
 		return
 	}
 	defer tree.Close()
-	symbols := extractFileSymbols(uri, data, document.NewLineIndex(data), tree.RootNode(), idx.positionEncoding())
+	symbols := idx.extractFileSymbols(uri, data, document.NewLineIndex(data), tree.RootNode(), idx.positionEncoding())
 	symbols.digest = sha256.Sum256(data)
 	key := document.NormalizeURI(uri)
 	idx.mu.Lock()
@@ -344,10 +351,14 @@ func (idx *Index) removeLocked(key string) {
 func (idx *Index) replaceLocked(key string, fsyms *fileSymbols) {
 	idx.revisions[key]++
 	idx.removeLocked(key)
+	delete(idx.keyFiles, key)
 	if fsyms == nil {
 		return
 	}
 	idx.files[key] = fsyms
+	if len(fsyms.LaravelKeys) > 0 {
+		idx.keyFiles[key] = fsyms.LaravelKeys
+	}
 	for _, ts := range fsyms.Types {
 		idx.trackOutputs(ts, 1)
 	}
@@ -944,17 +955,20 @@ func (idx *Index) loadFileByPath(full string) bool {
 		return false
 	}
 	defer tree.Close()
-	symbols := extractFileSymbols(uri, data, document.NewLineIndex(data), tree.RootNode(), idx.positionEncoding())
+	symbols := idx.extractFileSymbols(uri, data, document.NewLineIndex(data), tree.RootNode(), idx.positionEncoding())
 	return idx.publishDisk(uri, revision, symbols)
 }
 
-func extractFileSymbols(uri string, src []byte, lines *document.LineIndex, root *tree_sitter.Node, enc document.Encoding) *fileSymbols {
+func (idx *Index) extractFileSymbols(uri string, src []byte, lines *document.LineIndex, root *tree_sitter.Node, enc document.Encoding) *fileSymbols {
 	out := &fileSymbols{}
 	out.Names, out.MemberNames = referenceNames(src)
 	sc := NewFileScope()
 	extractScopeDecls(root, uri, src, lines, enc, sc, out)
 	if !strings.Contains(uri, "/vendor/") {
 		out.collectArguments(root, src, sc)
+		if idx.cfg.RootPath != "" {
+			out.LaravelKeys = idx.phpKeys(uri, src, lines, root, enc, sc)
+		}
 	}
 	if strings.HasSuffix(uri, "/bootstrap/app.php") {
 		var app TypeSymbol
